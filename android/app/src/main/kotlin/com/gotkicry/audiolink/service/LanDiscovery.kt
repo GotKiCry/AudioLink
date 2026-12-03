@@ -39,8 +39,9 @@ fun discoverLanHosts(context: Context): Flow<LanDiscoveryState> = flow {
                 val hosts = browser.hosts().map {
                     LanHost(it.idShort, it.name, it.addr, it.compatible)
                 }
-                emit(LanDiscoveryState(hosts = hosts, scanning = hosts.isEmpty() && SystemClock.elapsedRealtime() - started < 3500))
-                delay(1000)
+                val scanning = hosts.isEmpty() && SystemClock.elapsedRealtime() - started < 3500
+                emit(LanDiscoveryState(hosts = hosts, scanning = scanning))
+                delay(if (scanning) 100L else 1000L)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled

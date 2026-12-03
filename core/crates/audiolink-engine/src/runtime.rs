@@ -183,6 +183,7 @@ const LINK_STALL_THRESHOLD_MS: u64 = 3_000;
 
 /// 断链重连请求（FR-27）。
 struct ReconnectRequest {
+    resume_capture: bool,
     /// 对端地址（重拨用）。
     addr: std::net::SocketAddr,
     /// 对端身份；新会话必须还是它，否则说明重拨连到了别的设备。
@@ -924,7 +925,7 @@ impl Engine {
 
     /// §7 同步组：创建临时组并把组基准广播给成员（发送方）。
     ///
-    /// 返回组 ID。epoch_local_us 取本机单调时刻，成员各自换算到本机轴后排播 ——
+    /// 返回组 ID。已有采集流时沿用其样本零点，成员各自换算到本机轴后排播 ——
     /// 这正是「组内 ±10 ms」的机制部分（偏差本身的测量用 tools/sync-measure）。
     pub async fn create_group(
         &self,
@@ -946,7 +947,18 @@ impl Engine {
         }
         let group_id = (random_u64() as u32).max(1);
         let epoch_id = random_u64().max(1);
-        let epoch_local_us = now_monotonic_us();
+        let epoch_local_us = self
+            .inner
+            .capture_hub
+            .lock()
+            .ok()
+            .and_then(|slot| {
+                slot.as_ref()
+                    .filter(|hub| !hub.is_stopped())
+                    .map(|hub| hub.sample_origin_us.load(Ordering::Acquire))
+            })
+            .filter(|origin| *origin != u64::MAX)
+            .unwrap_or_else(now_monotonic_us);
         let epoch = EpochSchedule::new(epoch_id, epoch_local_us, lead_ms);
         {
             let mut table = self
@@ -1947,7 +1959,7 @@ async fn run_session(
                     }
                     HandshakeEvent::Rejected { error } => {
                         finish_ready(&mut ready, Err(error.clone()));
-                        report_peer_gone(&inner, &session, &error, false);
+                        report_peer_gone(&inner, &session, &error, None);
                         drop_session(&inner, &session, error.context());
                         return;
                     }
@@ -2200,13 +2212,17 @@ async fn run_session(
                             &inner,
                             &session,
                             &net_error(&error),
-                            matches!(&role, Role::Initiator) && stream_id.is_some(),
+                            (matches!(&role, Role::Initiator) && stream_id.is_some())
+                                .then_some(capture.is_some()),
                         );
                         break;
                     }
                 };
                 let (request, _) = dispatch_into(message.op, &message.payload, &mut dispatch_stats);
                 let Some(request) = request else { continue; };
+                if matches!(request, ControlRequest::OpenStream(_)) && playback.is_none() {
+                    missing.clear();
+                }
                 handle_control(
                     &inner,
                     &session,
@@ -2238,6 +2254,7 @@ async fn run_session(
                         // §6 的两种时钟数据报与音频共用**同一个读循环**（一条连接只有一个读者；
                         // 另起任务会把音频数据报抢走，表现为「偶发丢帧」这种最难查的症状）。
                         match datagram.header.ptype {
+                            Ptype::Audio if playback.is_none() || datagram.header.stream_id != next_stream_id.saturating_sub(1) => continue,
                             Ptype::Audio => {
                                 // M4 观测：记下「最近一帧的编号 ↔ 到达时刻」。放在分派最前面，
                                 // 因为这里才是「包真的到了」的时刻 —— 后面的重排窗口会等、也会丢。
@@ -2421,7 +2438,8 @@ async fn run_session(
                             &inner,
                             &session,
                             &net_error(&error),
-                            matches!(&role, Role::Initiator) && stream_id.is_some(),
+                            (matches!(&role, Role::Initiator) && stream_id.is_some())
+                                .then_some(capture.is_some()),
                         );
                         break;
                     }
@@ -2528,7 +2546,7 @@ async fn run_session(
                 // FR-27 静默看门狗：拔网时 QUIC 不报错（它只是收不到回包，直到 idle_timeout 30 s
                 // 才判连接死），所以「链路断了」必须由自己数「多久没听到对端」来发现 —— 否则重连
                 // 只能等 idle_timeout，远迟于 M2 的 3 s 预算。
-                // 只有**发起方且在推流**的会话才拨号，理由见 report_peer_gone 的文档。
+                // 只有连接发起方重拨；是否恢复本端发送单独记账。
                 if !reconnect_started
                     && stream_id.is_some()
                     && matches!(&role, Role::Initiator)
@@ -2539,7 +2557,7 @@ async fn run_session(
                         &inner,
                         &session,
                         &AudioLinkError::bad_request("link went silent while streaming"),
-                        true,
+                        Some(capture.is_some()),
                     );
                 }
                 if capture.is_some() || playback.is_some() {
@@ -3002,6 +3020,8 @@ fn session_encoder_main(
 /// 共享采集把「同一帧编号」变成全组公共的起点。
 struct CaptureHub {
     id: u64,
+    // Sender clock time corresponding to sample zero of the current capture timeline.
+    sample_origin_us: Arc<AtomicU64>,
     /// 广播给所有会话的编码线程；容量按「几帧」算，慢会话丢旧帧而不是拖住采集。
     frames: broadcast::Sender<HubFrame>,
     stop: Arc<AtomicBool>,
@@ -3506,6 +3526,8 @@ fn start_capture_hub(
     // M4：共同基准由会话线程写、采集线程读（i64::MIN = 还没收到接收端广播）。
     let epoch_us = Arc::new(AtomicI64::new(i64::MIN));
     let thread_epoch = Arc::clone(&epoch_us);
+    let sample_origin_us = Arc::new(AtomicU64::new(u64::MAX));
+    let thread_origin = Arc::clone(&sample_origin_us);
     let id = now_monotonic_us();
     let meter = Arc::new(crate::supply::CaptureMeter::default());
     let observer = Arc::downgrade(&meter);
@@ -3521,6 +3543,7 @@ fn start_capture_hub(
                 frames_tx,
                 ready_tx,
                 thread_epoch,
+                thread_origin,
                 meter,
             );
         })
@@ -3533,6 +3556,7 @@ fn start_capture_hub(
             tokio::spawn(crate::supply::log_capture(observer, id));
             Ok(CaptureHub {
                 id,
+                sample_origin_us,
                 frames,
                 stop,
                 join: Mutex::new(Some(join)),
@@ -3556,24 +3580,22 @@ fn hub_main(
     frames: broadcast::Sender<HubFrame>,
     ready_tx: std::sync::mpsc::Sender<Result<(), AudioLinkError>>,
     epoch_us: Arc<AtomicI64>,
+    sample_origin_us: Arc<AtomicU64>,
     meter: Arc<crate::supply::CaptureMeter>,
 ) {
     boost_audio_thread_priority();
-    let mut capture = match factory() {
-        Ok(capture) => capture,
+    let open_capture = || {
+        let source = factory().map_err(|error| audio_error(&error))?;
+        require_unified_format("capture", source.backend_name(), source.device_format())?;
+        Ok::<_, AudioLinkError>(source)
+    };
+    let mut capture = match open_capture() {
+        Ok(source) => source,
         Err(error) => {
-            let _ = ready_tx.send(Err(audio_error(&error)));
+            let _ = ready_tx.send(Err(error));
             return;
         }
     };
-
-    // 「零重采样」硬闸：不达标就**拒绝推流**，绝不静默 SRC（NFR-13）。
-    if let Err(error) =
-        require_unified_format("capture", capture.backend_name(), capture.device_format())
-    {
-        let _ = ready_tx.send(Err(error));
-        return;
-    }
 
     let mut chunker = match FrameChunker::new(frame_ms, HUB_QUEUE_FRAMES * 2) {
         Ok(chunker) => chunker,
@@ -3611,9 +3633,24 @@ fn hub_main(
                 // 空闲端点零数据不是错误（坑清单 #12）：什么都不做，绝不报错断流。
                 // 采集侧不再直接写会话遥测 —— 枢纽是引擎级的，没有「属于哪个会话」这回事。
             }
-            Err(_) => {
-                // 采集源失效：结束枢纽线程。会话状态机会各自迁移到 Failed（架构 §4 铁律 2）。
-                break;
+            Err(error) => {
+                tracing::warn!(%error, "capture lost; reopening the selected endpoint");
+                capture.stop();
+                drop(capture);
+                chunker.reset();
+                let mut backoff_ms = 250;
+                loop {
+                    std::thread::sleep(Duration::from_millis(backoff_ms));
+                    if stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if let Ok(source) = open_capture() {
+                        capture = source;
+                        break;
+                    }
+                    backoff_ms = (backoff_ms * 2).min(2_000);
+                }
+                continue;
             }
         }
 
@@ -3637,6 +3674,10 @@ fn hub_main(
             if let Some(tap) = tap.as_ref() {
                 tap.record_sealed(seq, sealed_at);
             }
+            sample_origin_us.store(
+                now_us.saturating_sub(u64::from(sample_index) * 1_000_000 / 48_000),
+                Ordering::Release,
+            );
             meter.sealed.record(seq, now_us);
             let hub_frame = HubFrame {
                 seq,
@@ -3848,9 +3889,6 @@ impl StreamRxState {
     /// 调用方据此决定是否降级处理。
     fn retarget(&mut self, codec: CodecConfig, frame_ms: u32) -> Result<(), AudioError> {
         let frame_ms = frame_ms.max(1);
-        if frame_ms == self.frame_ms {
-            return Ok(());
-        }
         let effective = effective_codec(codec, frame_ms);
         let receiver = AudioReceiver::new(effective)?;
         self.audio_receiver = receiver;
@@ -4356,7 +4394,7 @@ async fn handle_control(
             // （见 `negotiated_frame_ms`），绝不因此拒绝开流。
             let negotiated = negotiated_frame_ms(&open.codec_prefs, codec.frame_ms);
             let switched = negotiated != rx_state.frame_ms;
-            if switched {
+            {
                 let previous_frame_ms = rx_state.frame_ms;
                 match rx_state.retarget(*codec, negotiated) {
                     Ok(()) => {
@@ -4367,7 +4405,9 @@ async fn handle_control(
                         );
                         // 换档后抖动深度按墙钟水位重换算到新帧长（20 ms ↔ 10 ms 互切时
                         // 帧数余量不跟着帧长缩水/翻倍出错）。
-                        adaptive_jitter.set_frame_ms(rx_state.frame_ms);
+                        if switched {
+                            adaptive_jitter.set_frame_ms(rx_state.frame_ms);
+                        }
                         // 此刻播放线程还没建（playback 为 None 才会走到这里），store 不与
                         // 播放线程的欠载升档竞争；1 Hz 控制器与本分支同属会话任务，也不穿插。
                         jitter_depth.store(
@@ -4782,7 +4822,9 @@ async fn reconnect_once(engine: Arc<Engine>, request: ReconnectRequest) {
                         .events
                         .send(EngineEvent::PeerUpdated(Box::new(current.snapshot())));
                 }
-                if let Err(error) = engine.start_send(request.peer).await {
+                if request.resume_capture
+                    && let Err(error) = engine.start_send(request.peer).await
+                {
                     // 「重连成功但流接不回来」是这一环最容易静默失败的地方：事件不订阅、
                     // 状态已是 Streaming，只有日志能把根因留在现场。
                     tracing::warn!(
@@ -4848,15 +4890,12 @@ fn report_error(inner: &Arc<Inner>, session: &Arc<PeerSession>, error: &AudioLin
 
 /// 报告一条会话的对端已经不在（链路错误；对端主动 BYE 走的是状态机的另一条边）。
 ///
-/// FR-27：`allow_reconnect` 为真时把重拨交给监督任务、会话先进 `Reconnecting`，而不是直接终局。
-/// **判据必须是「本端是发起方**且正在推流」**（由调用点给出）—— 队友在 docs/50 §4.2 里指出：
-/// 接收侧也会置 `stream_id`，若拿它单独当判据就会**双向拨号**，而接收侧去连一个没在监听的发送端
-/// 必然失败，失败路径还会把接收侧自己的会话从表里摘掉（实测症状：声音在响、peers() 却是空表）。
+/// 只有连接发起方负责重拨。Some(true) 还要恢复本端发送，Some(false) 只恢复接收连接。
 fn report_peer_gone(
     inner: &Arc<Inner>,
     session: &Arc<PeerSession>,
     error: &AudioLinkError,
-    allow_reconnect: bool,
+    resume_capture: Option<bool>,
 ) {
     session.apply(SessionEvent::LinkLost);
     let _ = inner.events.send(EngineEvent::PeerDisconnected {
@@ -4864,7 +4903,9 @@ fn report_peer_gone(
         reason: format!("{}: {}", error.code().as_u16(), error.context()),
     });
 
-    if allow_reconnect && !inner.shutdown.load(Ordering::Relaxed) {
+    if let Some(resume_capture) = resume_capture
+        && !inner.shutdown.load(Ordering::Relaxed)
+    {
         // 迁移表（session.rs）：Streaming/Degraded --LinkLost--> Reconnecting。
         session.set_state(SessionState::Reconnecting);
         // **单飞**（审计 §2.6-②）：请求至少有三个来源（两个链路错误出口 + 静默看门狗），
@@ -4872,6 +4913,7 @@ fn report_peer_gone(
         // `swap` 返回旧值：已经有一条在飞就什么都不做，状态仍留在 Reconnecting。
         if !session.reconnect_in_flight.swap(true, Ordering::SeqCst) {
             let request = ReconnectRequest {
+                resume_capture,
                 addr: session.addr,
                 peer: session.id,
                 session: Arc::clone(session),

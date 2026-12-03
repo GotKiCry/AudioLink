@@ -20,6 +20,7 @@ use std::{
 };
 
 pub const BEACON_INTERVAL: Duration = Duration::from_secs(3);
+const WINDOWS_BEACON_INTERVAL: Duration = Duration::from_millis(500);
 pub const HOST_TTL: Duration = Duration::from_secs(10);
 const MAX_HOSTS: usize = 128;
 
@@ -75,6 +76,11 @@ impl Advertiser {
                 "host must listen and support sending",
             ));
         }
+        let interval = if beacon.platform == audiolink_types::Platform::Windows {
+            WINDOWS_BEACON_INTERVAL
+        } else {
+            BEACON_INTERVAL
+        };
         let packet = beacon
             .encode_to_vec()
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
@@ -83,7 +89,7 @@ impl Advertiser {
                 if let Err(error) = advertise(&packet) {
                     tracing::debug!(%error, "LAN advertisement unavailable; retrying next tick");
                 }
-                thread::park_timeout(BEACON_INTERVAL);
+                thread::park_timeout(interval);
             }
         })?;
         Ok(Self { _worker: worker })
@@ -337,12 +343,15 @@ mod tests {
     #[test]
     #[ignore = "requires an active IPv4 LAN adapter and UDP broadcast permissions"]
     fn live_lan_advertisement_is_discovered() {
-        let browser = Browser::start(None).unwrap();
         let mut b = beacon();
         b.id = "a11d15c0beac0001".into();
         b.name = "AudioLink discovery transport check".into();
         let id = b.id.clone();
         let _advertiser = Advertiser::start(b).unwrap();
+        // A receiver typically opens its list after the PC is already advertising.
+        thread::sleep(Duration::from_millis(75));
+        let start = Instant::now();
+        let browser = Browser::start(None).unwrap();
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             if browser
@@ -351,6 +360,7 @@ mod tests {
                 .iter()
                 .any(|host| host.id_short == id)
             {
+                println!("LAN browser first host: {:?}", start.elapsed());
                 break;
             }
             assert!(

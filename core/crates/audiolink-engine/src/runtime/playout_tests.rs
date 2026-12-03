@@ -425,9 +425,14 @@ fn retarget_rebuilds_every_frame_ms_derived_value() {
     assert_eq!(state.frame_us, 10_000, "自适应抖动的换算基准必须跟着换");
     assert_eq!(state.frame_period, Duration::from_millis(10));
 
-    // 同帧长再调一次是幂等的（协商重复到达不该白重建解码器）。
+    // 重新开流后发送端从零编号，即使帧长不变也必须接受首包。
+    let now = Instant::now();
+    state.packet_reorder.push(200, vec![1], now);
+    state.audio_receiver.expected_seq = Some(201);
     state.retarget(codec, 10).unwrap();
     assert_eq!(state.frame_ms, 10);
+    assert!(state.audio_receiver.expected_seq.is_none());
+    assert_eq!(state.packet_reorder.push(0, vec![1], now).ready.len(), 1);
 
     // 10 → 20：反向同样要换全。
     state.retarget(codec, 20).unwrap();

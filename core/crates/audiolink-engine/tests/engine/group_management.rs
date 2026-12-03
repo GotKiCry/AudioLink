@@ -64,7 +64,14 @@ async fn creating_a_group_schedules_the_member_and_leaving_converges() {
 
         // 成员侧必须因此排播（建组帧里带着组基准）
         let scheduled = loop {
-            if let Ok(EngineEvent::PlayoutScheduled { epoch_id, .. }) = events.recv().await {
+            if let Ok(EngineEvent::PlayoutScheduled {
+                epoch_id, wait_us, ..
+            }) = events.recv().await
+            {
+                assert!(
+                    wait_us < 1_000_000,
+                    "建组重复计入了已经推流的 2 s: {wait_us} µs"
+                );
                 break epoch_id;
             }
         };

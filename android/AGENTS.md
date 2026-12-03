@@ -54,6 +54,7 @@ pwsh core/crates/audiolink-ffi/bindings/check-so-symbols.ps1  # FFI 四环自检
 - R8 必须 keep JNA 与 `com.gotkicry.audiolink.core.**`(否则 release 启动 UnsatisfiedLinkError)。
 - 签名:`keystore.properties` 不入库;debug/release 共用同一签名与包名;Manifest 不声明 usesCleartextTraffic、不开机自启。
 - JDK 路径禁写进 `android/gradle.properties`;`sdk.dir` 走不入库的 `local.properties`;Gradle 9 无任务级 `exec {}`,用注入的 `ExecOperations`。
+- **不得对 suspend FFI 调用使用 `withTimeout`/`withTimeoutOrNull`(尤其 `connect()`)。** 依据:UniFFI 当前生成的 `uniffiRustCallAsync`(`core/crates/audiolink-ffi/bindings/kotlin/com/gotkicry/audiolink/core/audiolink_ffi.kt` 的 `uniffiRustCallAsync`)没有 `invokeOnCancellation`,`ffi_audiolink_ffi_rust_future_cancel_*` 导出存在却零调用 —— 协程取消只 `freeFunc` 掉 Kotlin 侧句柄,Rust future 照跑。后果是「UI 先报超时 → 内核稍后真连上 → 设备卡片自己冒出来」的状态错位,比不兜底更糟。超时统一由内核 `connect_timeout` 负责(失败形态 `code=1008`,`context` 以 `connect timeout (<N>ms): ` 固定前缀开头,靠前缀分档、**不许** `contains("timed out")` 模糊匹配),UI 侧只做文案分档与解禁。用户手快点两次会打出并发 connect,所以 `connectAttempt` 代次必须做 —— `engineLifecycle.generation` 只在引擎启停时变,判不出同一引擎内的新旧。将来真需要「用户主动取消连接」时,先评估升级 uniffi 版本验证,不要 fork、不要改生成物(`kotlin_guard.rs` 是只读护栏,不是改写器)。
 
 ## 风格
 
