@@ -25,7 +25,7 @@ data class PlaybackReport(
  * actualBufferFrames / performanceMode`；这里额外带上供给侧欠载、静音帧、丢弃帧与参数回显，
  * 目的是让 UI 与日志**不需要再问播放器第二个问题**就能解释清楚"现在是什么状态"。
  *
- * @property underruns 系统口径：`AudioTrack.getUnderrunCount()` —— "输出缓冲被写空"的次数。
+ * @property underruns 系统口径：累计各次 AudioTrack 实例上观测到的 `getUnderrunCount()`。
  *   它与 [sourceUnderruns] 是两件事：前者说明**播放线程/系统调度**没喂上，后者说明**数据源**没数据。
  *   补静音策略正常工作时它应当长期为 0，一旦增长就是调度问题的直接证据。
  * @property sourceUnderruns 供给侧口径：供给方活跃期间一次拉取拿不满 = 一次欠载

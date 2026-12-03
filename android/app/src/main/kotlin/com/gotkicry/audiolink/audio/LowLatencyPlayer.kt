@@ -7,7 +7,6 @@ import android.os.Process
 import android.os.Build
 import com.gotkicry.audiolink.core.PcmBufferState
 import com.gotkicry.audiolink.diagnostics.EventRing
-import com.gotkicry.audiolink.diagnostics.ProbeEvent
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -45,7 +44,7 @@ class LowLatencyPlayer(
     /** 请求的输出缓冲（帧）。实际生效值见 [PlaybackStats.actualBufferFrames]。 */
     private val bufferFrames: Int,
     /** 离散事件探针（常开诊断，`null` = 不记）：设备欠载增量与补静音都进这里。 */
-    private val events: EventRing? = null,
+    events: EventRing? = null,
 ) : PcmSink {
 
     companion object {
@@ -158,6 +157,9 @@ class LowLatencyPlayer(
     @Volatile
     private var running = false
 
+    @Volatile
+    private var trackInvalidated = false
+
     /** 播放线程句柄；只被 [start]/[stop] 的调用线程访问（不再向外泄）。 */
     @Volatile
     private var worker: Thread? = null
@@ -167,9 +169,6 @@ class LowLatencyPlayer(
 
     @Volatile
     private var actualBufferFrames: Int = 0
-
-    @Volatile
-    private var trackUnderruns: Int = 0
 
     // ---------------------------------------------------------------- task-8：队列水位控制
 
@@ -252,44 +251,38 @@ class LowLatencyPlayer(
 
         val thread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
-            var localTrack: AudioTrack? = null
+            var retryMs = 250L
             try {
-                localTrack = buildAudioTrack()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    localTrack.setStartThresholdInFrames(
-                        chunkFrames.coerceAtMost(localTrack.bufferCapacityInFrames),
-                    )
+                while (running) {
+                    var localTrack: AudioTrack? = null
+                    try {
+                        trackInvalidated = false
+                        localTrack = buildAudioTrack()
+                        counters.beginTrack()
+                        val currentReport = activateTrack(localTrack)
+                        if (report == null) {
+                            report = currentReport
+                            ready.countDown()
+                        }
+                        runPlayoutLoop(localTrack)
+                        if (!trackInvalidated) break
+                    } catch (error: Exception) {
+                        if (report == null) throw error
+                        lastFailure = "AudioTrack 输出异常：${error.message}"
+                    } finally {
+                        releaseTrack(localTrack)
+                        outputBufferedFrames = 0
+                        queuedFrames = 0
+                    }
+                    if (running && !sleepNanos(retryMs * NANOS_PER_MILLI)) break
+                    retryMs = (retryMs * 2).coerceAtMost(1000L)
                 }
-                // play() 之后才采设备读数：缓冲大小与性能模式都以"已进入播放态"的值为准。
-                localTrack.play()
-                val mode = localTrack.performanceMode
-                val bufferFramesActual = localTrack.bufferSizeInFrames
-                val capacityFrames = localTrack.bufferCapacityInFrames
-                synchronized(writeLock) {
-                    track = localTrack
-                    performanceMode = mode
-                    actualBufferFrames = bufferFramesActual
-                    bufferCapacityFrames = capacityFrames
-                    // 建 track 前设的目标可能超过设备容量（那时还问不到容量）→ 这里夹一次。
-                    if (queueTargetFrames > capacityFrames) queueTargetFrames = capacityFrames
-                }
-                report = PlaybackReport(
-                    lowLatency = mode == AudioTrack.PERFORMANCE_MODE_LOW_LATENCY,
-                    actualBufferFrames = bufferFramesActual,
-                    sampleRate = sampleRate,
-                    channelCount = channelCount,
-                    performanceMode = mode,
-                )
-                ready.countDown()
-                runPlayoutLoop(localTrack)
             } catch (t: Throwable) {
                 failure = t
                 lastFailure = "播放线程异常：${t.javaClass.simpleName}: ${t.message}"
-                ready.countDown()
             } finally {
-                releaseTrack(localTrack)
-                outputBufferedFrames = 0
                 running = false
+                ready.countDown()
             }
         }, THREAD_NAME)
 
@@ -338,6 +331,7 @@ class LowLatencyPlayer(
                 notStarted = true
             } else {
                 writtenSamples = target.write(samples, 0, wantedSamples, AudioTrack.WRITE_NON_BLOCKING)
+                if (writtenSamples == AudioTrack.ERROR_DEAD_OBJECT) trackInvalidated = true
             }
         }
 
@@ -386,7 +380,7 @@ class LowLatencyPlayer(
     /** 统计快照（线程安全，可从任意线程调用）。 */
     fun stats(): PlaybackStats = PlaybackStats(
         running = running,
-        underruns = trackUnderruns,
+        underruns = counters.deviceUnderruns,
         sourceUnderruns = counters.sourceUnderruns,
         framesWritten = counters.framesWritten,
         silenceFrames = counters.silenceFrames,
@@ -418,6 +412,7 @@ class LowLatencyPlayer(
                 // 记录真实错误码后按"写不进"返回：PlayoutLoop 会保留数据下轮重试，
                 // 而错误本身已经进了统计，UI 看得见，不需要在这里抛。
                 counters.recordWriteError(writtenSamples)
+                if (writtenSamples == AudioTrack.ERROR_DEAD_OBJECT) trackInvalidated = true
                 return 0
             }
             val writtenFrames = PcmLayout.framesForSamples(writtenSamples, channelCount)
@@ -446,7 +441,8 @@ class LowLatencyPlayer(
         // 供给活动探针：源是播放环时用它自己的「距上次内核写入」判定（PcmRingBuffer.producerActive）——
         // 没开播/关流后播放线程仍在空转，那段时间的读空不该记成供给欠载（2026-10 现场：
         // 暂停推流期间供给欠载以 ~10 次/s 虚增）。其它源（如 EmptyPcmSource）保持旧口径。
-        val supplyActive: () -> Boolean = (source as? PcmRingBuffer)
+        val ring = source as? PcmRingBuffer
+        val supplyActive: () -> Boolean = ring
             ?.let { ring -> { ring.producerActive() } }
             ?: { true }
         val loop = PlayoutLoop(source, this, channelCount, chunkFrames, counters, supplyActive)
@@ -455,60 +451,39 @@ class LowLatencyPlayer(
         watermark.reset()
         var ticks = 0
 
-        while (running) {
+        while (running && !trackInvalidated) {
             // 队列水位：每轮采一次 head position —— 廉价 JNI，且是门控的唯一依据。
             watermark.advanceHead(localTrack.playbackHeadPosition)
             queuedFrames = watermark.queuedFrames.toInt()
             outputBufferedFrames = queuedFrames + loop.bufferedFrames
 
             val target = queueTargetFrames
-            val needsPriming = startGate.shouldPrime(
+            val action = startGate.observe(
                 watermark.consumedFrames, watermark.queuedFrames,
-                startThreshold, System.nanoTime(),
+                startThreshold, System.nanoTime(), ring?.producerActive() == true,
             )
-            if (target <= 0 || needsPriming) {
-                val progressed = loop.pumpOnce()
+            if (action == PlaybackStartGate.Action.REBUILD) {
+                lastFailure = "PCM 持续到达，AudioTrack 播放头停滞 2 s，正在重建"
+                trackInvalidated = true
+                break
+            }
+            val canWrite = action == PlaybackStartGate.Action.PRIME || watermark.shouldWrite(target, chunkFrames)
+            val progressed = if (canWrite) {
+                val written = loop.pumpOnce()
                 outputBufferedFrames = watermark.queuedFrames.toInt() + loop.bufferedFrames
-                if (++ticks % BUFFER_SNAPSHOT_INTERVAL == 0) {
-                    sampleTrackUnderruns(localTrack)
-                    actualBufferFrames = localTrack.bufferSizeInFrames
-                    startThreshold = startThresholdFrames(localTrack)
-                }
-                if (!progressed && !sleepNanos(IDLE_SLEEP_MS * NANOS_PER_MILLI)) return
+                written
             } else {
-                // 水位门控：**欠一个 chunk 就补一个**，欠不到就睡 4 ms 再看。
-                //
-                // 为什么**不**按固定 chunk 周期（10 ms）睡（这是实测踩到的坑）：
-                // `Thread.sleep` 的误差是单向累积的 —— 每拍多睡 0.5 ms，一秒就少写 48 ms 的数据，
-                // 而输出设备仍以 48 kHz 匀速消费，缺口只能由**播放环里的数据**补 ——
-                // 结果是环水位单调爬升（实测：3 分钟里从 80 ms 爬到 220 ms），端到端延迟反而变大。
-                // "缺了就补"没有这个问题：写入速率自动等于消费速率，水位稳定在目标档，
-                // 空闲唤醒间隔从 1 ms 放宽到 4 ms，降低满队列时的轮询开销。
-                if (watermark.shouldWrite(target, chunkFrames)) {
-                    loop.pumpOnce()
-                    outputBufferedFrames = watermark.queuedFrames.toInt() + loop.bufferedFrames
-                } else if (!sleepNanos(IDLE_SLEEP_MS * NANOS_PER_MILLI)) {
-                    return
-                }
-                if (++ticks % BUFFER_SNAPSHOT_INTERVAL == 0) {
-                    sampleTrackUnderruns(localTrack)
-                    actualBufferFrames = localTrack.bufferSizeInFrames
-                    bufferCapacityFrames = localTrack.bufferCapacityInFrames
-                    startThreshold = startThresholdFrames(localTrack)
-                }
+                false
+            }
+            if (trackInvalidated) break
+            if (!progressed && !sleepNanos(IDLE_SLEEP_MS * NANOS_PER_MILLI)) return
+            if (++ticks % BUFFER_SNAPSHOT_INTERVAL == 0) {
+                counters.recordTrackUnderruns(localTrack.underrunCount)
+                actualBufferFrames = localTrack.bufferSizeInFrames
+                bufferCapacityFrames = localTrack.bufferCapacityInFrames
+                startThreshold = startThresholdFrames(localTrack)
             }
         }
-    }
-
-    /**
-     * 随 [BUFFER_SNAPSHOT_INTERVAL] 快照采一次设备欠载：**只在出现正增量时**记一条探针事件。
-     * 欠载计数本身是单调累计值，逐轮记会把同一次欠载重复成几百条事件；它没有控制作用，
-     * 不必像播放头水位那样每轮都做 JNI 查询。
-     */
-    private fun sampleTrackUnderruns(localTrack: AudioTrack) {
-        val current = localTrack.underrunCount
-        if (current > trackUnderruns) events?.record(ProbeEvent.TRACK_UNDERRUN)
-        trackUnderruns = current
     }
 
     private fun startThresholdFrames(localTrack: AudioTrack): Int =
@@ -536,6 +511,34 @@ class LowLatencyPlayer(
     }
 
     /** 在**播放线程**内构建 `AudioTrack`：低延迟模式 + 非阻塞写 + FLOAT/48 kHz/2ch。 */
+    private fun activateTrack(localTrack: AudioTrack): PlaybackReport {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            localTrack.setStartThresholdInFrames(
+                chunkFrames.coerceAtMost(localTrack.bufferCapacityInFrames),
+            )
+        }
+        // play() 之后才采设备读数：缓冲大小与性能模式都以"已进入播放态"的值为准。
+        localTrack.play()
+        val mode = localTrack.performanceMode
+        val bufferFramesActual = localTrack.bufferSizeInFrames
+        val capacityFrames = localTrack.bufferCapacityInFrames
+        synchronized(writeLock) {
+            track = localTrack
+            performanceMode = mode
+            actualBufferFrames = bufferFramesActual
+            bufferCapacityFrames = capacityFrames
+            // 建 track 前设的目标可能超过设备容量（那时还问不到容量）→ 这里夹一次。
+            if (queueTargetFrames > capacityFrames) queueTargetFrames = capacityFrames
+        }
+        return PlaybackReport(
+            lowLatency = mode == AudioTrack.PERFORMANCE_MODE_LOW_LATENCY,
+            actualBufferFrames = bufferFramesActual,
+            sampleRate = sampleRate,
+            channelCount = channelCount,
+            performanceMode = mode,
+        )
+    }
+
     private fun buildAudioTrack(): AudioTrack {
         val channelMask = channelMaskOf(channelCount)
         val minBytes = AudioTrack.getMinBufferSize(
@@ -581,6 +584,11 @@ class LowLatencyPlayer(
         synchronized(writeLock) {
             track = null
             if (localTrack == null) return
+            try {
+                counters.recordTrackUnderruns(localTrack.underrunCount)
+            } catch (_: IllegalStateException) {
+                // 已失效的设备可能无法返回最后一次计数。
+            }
             try {
                 if (localTrack.playState != AudioTrack.PLAYSTATE_STOPPED) {
                     localTrack.stop()

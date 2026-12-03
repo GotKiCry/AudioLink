@@ -8,7 +8,7 @@
 //! ┌─ 采集线程 ──────────────┐   ┌─ 会话任务（tokio）───────────────┐   ┌─ 播放线程 ───────────┐
 //! │ 拥有 CaptureSource      │   │ 拥有 Connection + ControlChannel  │   │ 拥有 PlayoutSink      │
 //! │ 组帧 → Opus 编码         │──►│ 收控制帧 → 握手/状态机             │──►│ 一帧一写 sink         │
-//! │ 编码帧走 tokio mpsc      │   │ 收数据报 → Opus 解码               │   │ 超时 = 欠载，补静音    │
+//! │ 编码帧走有界广播环       │   │ 收数据报 → Opus 解码               │   │ 超时 = 欠载，补静音    │
 //! └─────────────────────────┘   └──────────────────────────────────┘   └───────────────────────┘
 //! ```
 //!
@@ -2030,6 +2030,8 @@ async fn run_session(
 
     let mut capture: Option<CaptureHandle> = None;
     let mut pending_redundant: Option<EncodedFrame> = None;
+    let send_queue_budget =
+        Duration::from_millis(u64::from(codec.frame_ms)) * ENCODE_QUEUE_FRAMES as u32;
     let mut stream_id: Option<u32> = None;
     // FR-27：静默触发只做一次 —— 重连是整条连接的重建，反复触发只会互相打断。
     let mut reconnect_started = false;
@@ -2051,10 +2053,7 @@ async fn run_session(
     let mut probe_deadline = tokio::time::Instant::now();
 
     loop {
-        let reorder_deadline = rx_state
-            .packet_reorder
-            .next_deadline()
-            .map(tokio::time::Instant::from_std);
+        let reorder_deadline = rx_state.reorder_deadline(playback.as_ref());
         tokio::select! {
             command = commands.recv() => {
                 let Some(command) = command else { break; };
@@ -2069,7 +2068,7 @@ async fn run_session(
                             )));
                             continue;
                         }
-                        match start_send_pipeline(&inner, &session, &codec) {
+                        match start_send_pipeline(&inner, &codec) {
                             Ok((handle, epoch)) => {
                                 capture = Some(handle);
                                 pending_redundant = None;
@@ -2368,6 +2367,9 @@ async fn run_session(
 
                         // 到达间隔抖动只按每个序号的首个有效副本计算。冗余副本通常与下一主包
                         // 背靠背到达，把它纳入会人为制造约 20 ms 的“抖动”。
+                        if batch.accepted_new_seq && let Ok(telemetry) = session.telemetry.lock() {
+                            telemetry.rx_unique.record(datagram.header.seq, now_monotonic_us());
+                        }
                         if batch.accepted_new_seq
                             && let Some(previous) = last_datagram_at.replace(now)
                         {
@@ -2427,7 +2429,7 @@ async fn run_session(
             }
 
             _ = wait_for_optional_deadline(reorder_deadline) => {
-                let batch = rx_state.packet_reorder.flush_expired(Instant::now());
+                let batch = rx_state.packet_reorder.release_gap(Instant::now());
                 deliver_reordered_audio(
                     &session,
                     &mut rx_state.audio_receiver,
@@ -2440,8 +2442,22 @@ async fn run_session(
                 );
             }
 
-            frame = next_encoded(&mut capture) => {
-                let Some(frame) = frame else { continue; };
+            frame = next_encoded(&mut capture, send_queue_budget, &session.telemetry) => {
+                let Some(frame) = frame else {
+                    stop_capture(&mut capture).await;
+                    pending_redundant = None;
+                    retransmit.clear();
+                    let error = AudioLinkError::codec_unsupported("session encoder stopped");
+                    report_error(&inner, &session, &error);
+                    if let Some(id) = stream_id.take() {
+                        let close = ControlRequest::CloseStream(CloseStreamPayload {
+                            stream_id: id,
+                            reason: error.context().to_string(),
+                        });
+                        let _ = send_control(&mut control, &close).await;
+                    }
+                    continue;
+                };
                 let Some(id) = stream_id else { continue; };
 
                 if let Some(tap) = inner.config.measurement.as_ref() {
@@ -2466,6 +2482,7 @@ async fn run_session(
                     Err(error) => report_error(&inner, &session, &error),
                 }
                 if let Some(redundant) = pending_redundant.replace(frame)
+                    && redundant.sealed_at.elapsed() < send_queue_budget
                     && let Err(error) = transmit_audio(
                         &connection,
                         id,
@@ -2524,6 +2541,19 @@ async fn run_session(
                         &AudioLinkError::bad_request("link went silent while streaming"),
                         true,
                     );
+                }
+                if capture.is_some() || playback.is_some() {
+                    let flow = session.telemetry.lock().ok().map(|mut telemetry| {
+                        let now = now_monotonic_us();
+                        (telemetry.tx_primary.sample(now), telemetry.rx_unique.sample(now),
+                         telemetry.rx_queued.sample(now), std::mem::take(&mut telemetry.tx_queue_drops))
+                    });
+                    if let Some((tx, rx, queued, dropped)) = flow {
+                        let hub = capture.as_ref().and_then(|handle| handle.hub.as_ref()).map(|hub| hub.id);
+                        log::info!(target: "audiolink_supply",
+                            "supply peer={} stream={stream_id:?} hub={hub:?} tx_primary=[{tx}] tx_queue_drops={dropped} rx_unique=[{rx}] rx_queued=[{queued}]",
+                            session.id.short());
+                    }
                 }
                 let estimate = clock_estimate_of(&session);
                 let adaptive_jitter_p95 = arrival_jitter.summary().map(|summary| summary.p95);
@@ -2777,7 +2807,6 @@ async fn flush_control(
 /// 通过 `ready` 一次性回报，所以「推流已开始」这件事不会在失败时被谎报给你。
 fn start_send_pipeline(
     inner: &Arc<Inner>,
-    session: &Arc<PeerSession>,
     codec: &CodecConfig,
 ) -> Result<(CaptureHandle, u64), AudioLinkError> {
     // M3 多会话：采集是**引擎级共享**的，所以同一引擎内所有会话必须用同一帧长
@@ -2789,12 +2818,13 @@ fn start_send_pipeline(
     }
     let hub = acquire_capture_hub(inner)?;
     let handle = spawn_session_encoder(
-        hub,
+        Arc::clone(&hub),
         *codec,
-        Arc::clone(&session.telemetry),
+        inner.events.clone(),
         new_stop_flag(),
         Arc::new(AtomicI32::new(codec.bitrate_bps)),
-    )?;
+    )
+    .inspect_err(|_| hub.release())?;
 
     Ok((handle, random_u64()))
 }
@@ -2833,12 +2863,12 @@ fn acquire_capture_hub(inner: &Arc<Inner>) -> Result<Arc<CaptureHub>, AudioLinkE
 fn spawn_session_encoder(
     hub: Arc<CaptureHub>,
     codec: CodecConfig,
-    telemetry: Arc<Mutex<TelemetryAggregator>>,
+    events: broadcast::Sender<EngineEvent>,
     stop: Arc<AtomicBool>,
     target_bitrate_bps: Arc<AtomicI32>,
 ) -> Result<CaptureHandle, AudioLinkError> {
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), AudioLinkError>>();
-    let (frame_tx, frame_rx) = mpsc::channel::<EncodedFrame>(ENCODE_QUEUE_FRAMES);
+    let (frame_tx, frame_rx) = broadcast::channel::<EncodedFrame>(ENCODE_QUEUE_FRAMES);
     let thread_stop = Arc::clone(&stop);
     let hub_frames = hub.frames.subscribe();
     let owned_hub = Arc::clone(&hub);
@@ -2850,7 +2880,7 @@ fn spawn_session_encoder(
             session_encoder_main(
                 hub_frames,
                 codec,
-                telemetry,
+                events,
                 thread_stop,
                 thread_bitrate,
                 frame_tx,
@@ -2868,9 +2898,12 @@ fn spawn_session_encoder(
             hub: Some(owned_hub),
         }),
         Ok(Err(error)) => Err(error),
-        Err(_) => Err(AudioLinkError::bad_request(
-            "session encoder did not report readiness in time",
-        )),
+        Err(_) => {
+            stop.store(true, Ordering::Release);
+            Err(AudioLinkError::bad_request(
+                "session encoder did not report readiness in time",
+            ))
+        }
     }
 }
 
@@ -2878,10 +2911,10 @@ fn spawn_session_encoder(
 fn session_encoder_main(
     mut hub_frames: broadcast::Receiver<HubFrame>,
     codec: CodecConfig,
-    telemetry: Arc<Mutex<TelemetryAggregator>>,
+    events: broadcast::Sender<EngineEvent>,
     stop: Arc<AtomicBool>,
     target_bitrate_bps: Arc<AtomicI32>,
-    frame_tx: mpsc::Sender<EncodedFrame>,
+    frame_tx: broadcast::Sender<EncodedFrame>,
     ready_tx: std::sync::mpsc::Sender<Result<(), AudioLinkError>>,
 ) {
     // 2 ms 轮询采集枢纽：Windows 默认定时器粒度（15.6 ms）下 sleep(2 ms) 实际会睡到
@@ -2901,6 +2934,7 @@ fn session_encoder_main(
 
     let mut opus_buf = vec![0u8; audiolink_types::DATAGRAM_MAX_PAYLOAD];
     let mut applied_bitrate_bps = codec.bitrate_bps;
+    let mut recovering = false;
 
     while !stop.load(Ordering::Relaxed) {
         let frame = match hub_frames.try_recv() {
@@ -2923,8 +2957,27 @@ fn session_encoder_main(
             }
         }
 
-        let Ok(written) = encoder.encode_into(&frame.pcm, &mut opus_buf) else {
-            break;
+        let written = match encoder.encode_into(&frame.pcm, &mut opus_buf) {
+            Ok(written) => {
+                recovering = false;
+                written
+            }
+            Err(error) => {
+                // 保留采集订阅与全组帧号。连续坏帧只重建并上报一次，
+                // 下一帧有效输入仍可恢复，避免错误风暴。
+                if !recovering {
+                    let _ = events.send(EngineEvent::Error {
+                        code: error.code().as_u16(),
+                        context: error.context().to_owned(),
+                    });
+                    let Ok(rebuilt) = OpusEncoder::new(encoder.config()) else {
+                        break;
+                    };
+                    encoder = rebuilt;
+                    recovering = true;
+                }
+                continue;
+            }
         };
         if written == 0 {
             continue; // DTX 静默帧：不占序号
@@ -2932,14 +2985,11 @@ fn session_encoder_main(
         let packet = EncodedFrame {
             seq: frame.seq,
             sample_index: frame.sample_index,
-            payload: opus_buf[..written].to_vec(),
+            payload: Arc::from(&opus_buf[..written]),
             sealed_at: frame.sealed_at,
         };
-        // 队列满 = 编码比网络快：丢最旧（与「不阻塞采集」同一条纪律）。
-        if frame_tx.try_send(packet).is_err()
-            && let Ok(mut telemetry) = telemetry.lock()
-        {
-            telemetry.record_late_drop();
+        if frame_tx.send(packet).is_err() {
+            break;
         }
     }
 }
@@ -2951,6 +3001,7 @@ fn session_encoder_main(
 /// epoch** 播放时，这点错位会原封不动加到组内偏差上 —— 而 M3 的验收是「组内 ±10 ms」。
 /// 共享采集把「同一帧编号」变成全组公共的起点。
 struct CaptureHub {
+    id: u64,
     /// 广播给所有会话的编码线程；容量按「几帧」算，慢会话丢旧帧而不是拖住采集。
     frames: broadcast::Sender<HubFrame>,
     stop: Arc<AtomicBool>,
@@ -3048,7 +3099,7 @@ const HUB_QUEUE_FRAMES: usize = 8;
 
 /// 采集线程句柄。
 struct CaptureHandle {
-    frames: mpsc::Receiver<EncodedFrame>,
+    frames: broadcast::Receiver<EncodedFrame>,
     stop: Arc<AtomicBool>,
     join: Option<std::thread::JoinHandle<()>>,
     /// §8 自适应码率的目标值：会话循环（1 Hz）写，采集线程在**下一次编码前**读到就生效。
@@ -3061,10 +3112,11 @@ struct CaptureHandle {
 }
 
 /// 采集线程产出的一个已编码帧。
+#[derive(Clone)]
 struct EncodedFrame {
     seq: u32,
     sample_index: u32,
-    payload: Vec<u8>,
+    payload: Arc<[u8]>,
     sealed_at: Instant,
 }
 
@@ -3077,6 +3129,8 @@ struct PlaybackFrame {
 /// 接收侧排播状态（§7 预约播放）：组基准 + 换算用的时钟偏移 + 首帧样本基准。
 #[derive(Debug, Clone, Copy, Default)]
 struct PlayoutSync {
+    /// 本地自由播放已起播后的下一拍；起步攒帧期间没有播放截止。
+    next_tick: Option<Instant>,
     /// 发送端给的组基准；`None` = 不启用预约播放（走 M1 / M2 的本地游标）。
     schedule: Option<EpochSchedule>,
     /// 设置排播时的时钟偏移快照（对端 − 本机，µs）。
@@ -3177,6 +3231,22 @@ impl PlayoutHandle {
     /// 与其发布一个语义漂移的指标，不如发布一个定义精确的。
     fn depth_frames(&self) -> usize {
         self.frames.len()
+    }
+
+    fn limit_reorder_deadline(&self, deadline: Instant, period: Duration) -> Instant {
+        let Ok(sync) = self.sync.lock() else {
+            return deadline;
+        };
+        if sync.schedule.is_some() {
+            return deadline;
+        }
+        let Some(next_tick) = sync.next_tick else {
+            return deadline;
+        };
+        // 队列中的每帧可再供一拍；在缺帧拍前给定时器唤醒、PLC 和解码留出 2 ms。
+        let queued = u32::try_from(self.depth_frames()).unwrap_or(u32::MAX);
+        let due = next_tick + period.saturating_mul(queued);
+        deadline.min(due.checked_sub(Duration::from_millis(2)).unwrap_or(due))
     }
 
     /// 队列是否不该再收掩盖占位帧 —— 接收侧占位帧据此**让位**（不进队，缺口标记给播放端）。
@@ -3389,10 +3459,33 @@ async fn join_audio_thread(join: Option<std::thread::JoinHandle<()>>) {
 }
 
 /// 取下一帧编码结果；没有采集管线时永久挂起（`select!` 需要一个永不就绪的分支）。
-async fn next_encoded(handle: &mut Option<CaptureHandle>) -> Option<EncodedFrame> {
-    match handle {
-        Some(handle) => handle.frames.recv().await,
-        None => std::future::pending().await,
+async fn next_encoded(
+    handle: &mut Option<CaptureHandle>,
+    budget: Duration,
+    telemetry: &Mutex<TelemetryAggregator>,
+) -> Option<EncodedFrame> {
+    let Some(handle) = handle else {
+        return std::future::pending().await;
+    };
+    next_fresh_encoded(&mut handle.frames, budget, telemetry).await
+}
+
+async fn next_fresh_encoded(
+    frames: &mut broadcast::Receiver<EncodedFrame>,
+    budget: Duration,
+    telemetry: &Mutex<TelemetryAggregator>,
+) -> Option<EncodedFrame> {
+    loop {
+        let dropped = match frames.recv().await {
+            Ok(frame) if frame.sealed_at.elapsed() < budget => return Some(frame),
+            Ok(_) => 1,
+            Err(broadcast::error::RecvError::Lagged(skipped)) => skipped,
+            Err(broadcast::error::RecvError::Closed) => return None,
+        };
+        if let Ok(mut stats) = telemetry.lock() {
+            stats.record_tx_queue_drop(dropped);
+            stats.record_late_drops(u32::try_from(dropped).unwrap_or(u32::MAX));
+        }
     }
 }
 
@@ -3413,6 +3506,9 @@ fn start_capture_hub(
     // M4：共同基准由会话线程写、采集线程读（i64::MIN = 还没收到接收端广播）。
     let epoch_us = Arc::new(AtomicI64::new(i64::MIN));
     let thread_epoch = Arc::clone(&epoch_us);
+    let id = now_monotonic_us();
+    let meter = Arc::new(crate::supply::CaptureMeter::default());
+    let observer = Arc::downgrade(&meter);
 
     let join = std::thread::Builder::new()
         .name("audiolink-capture-hub".to_string())
@@ -3425,6 +3521,7 @@ fn start_capture_hub(
                 frames_tx,
                 ready_tx,
                 thread_epoch,
+                meter,
             );
         })
         .map_err(|_| AudioLinkError::bad_request("failed to spawn capture hub thread"))?;
@@ -3432,13 +3529,17 @@ fn start_capture_hub(
     // 等采集源建好并过了「零重采样」断言再返回 —— 否则调用方会以为推流已经开始，
     // 而失败只留在一条日志里（旧版「异常即永久静音」的复发路径）。
     match ready_rx.recv_timeout(Duration::from_secs(5)) {
-        Ok(Ok(())) => Ok(CaptureHub {
-            frames,
-            stop,
-            join: Mutex::new(Some(join)),
-            subscribers: AtomicUsize::new(0),
-            epoch_us,
-        }),
+        Ok(Ok(())) => {
+            tokio::spawn(crate::supply::log_capture(observer, id));
+            Ok(CaptureHub {
+                id,
+                frames,
+                stop,
+                join: Mutex::new(Some(join)),
+                subscribers: AtomicUsize::new(0),
+                epoch_us,
+            })
+        }
         Ok(Err(error)) => Err(error),
         Err(_) => Err(AudioLinkError::bad_request(
             "capture source did not report readiness in time",
@@ -3455,6 +3556,7 @@ fn hub_main(
     frames: broadcast::Sender<HubFrame>,
     ready_tx: std::sync::mpsc::Sender<Result<(), AudioLinkError>>,
     epoch_us: Arc<AtomicI64>,
+    meter: Arc<crate::supply::CaptureMeter>,
 ) {
     boost_audio_thread_priority();
     let mut capture = match factory() {
@@ -3492,10 +3594,20 @@ fn hub_main(
 
     while !stop.load(Ordering::Relaxed) {
         match capture.read(&mut samples, Duration::from_millis(200)) {
-            Ok(Some(_packet)) => {
+            Ok(Some(packet)) => {
+                if packet.discontinuity {
+                    meter.discontinuities.fetch_add(1, Ordering::Relaxed);
+                }
                 chunker.push(&samples);
             }
             Ok(None) => {
+                let stats = capture.stats();
+                meter
+                    .read_timeouts
+                    .store(stats.read_timeouts, Ordering::Relaxed);
+                meter
+                    .empty_wakeups
+                    .store(stats.empty_wakeups, Ordering::Relaxed);
                 // 空闲端点零数据不是错误（坑清单 #12）：什么都不做，绝不报错断流。
                 // 采集侧不再直接写会话遥测 —— 枢纽是引擎级的，没有「属于哪个会话」这回事。
             }
@@ -3516,7 +3628,8 @@ fn hub_main(
                 }
             }
             let sealed_at = Instant::now();
-            let Some((seq, sample_index)) = clock.next(frame_samples, now_monotonic_us()) else {
+            let now_us = now_monotonic_us();
+            let Some((seq, sample_index)) = clock.next(frame_samples, now_us) else {
                 // 共同起点还没到：这一帧不发（它的编号在接收端没有可比性）。
                 continue;
             };
@@ -3524,6 +3637,7 @@ fn hub_main(
             if let Some(tap) = tap.as_ref() {
                 tap.record_sealed(seq, sealed_at);
             }
+            meter.sealed.record(seq, now_us);
             let hub_frame = HubFrame {
                 seq,
                 sample_index,
@@ -3616,6 +3730,7 @@ async fn transmit_audio(
 
     if let Ok(mut telemetry) = session.telemetry.lock() {
         if copy == AudioCopy::Primary {
+            telemetry.tx_primary.record(frame.seq, now_monotonic_us());
             telemetry.record_expected();
         }
         telemetry.record_received(frame.payload.len());
@@ -3704,6 +3819,14 @@ struct StreamRxState {
 }
 
 impl StreamRxState {
+    fn reorder_deadline(&self, playback: Option<&PlayoutHandle>) -> Option<tokio::time::Instant> {
+        let network = self.packet_reorder.next_deadline()?;
+        let deadline = playback.map_or(network, |handle| {
+            handle.limit_reorder_deadline(network, self.frame_period)
+        });
+        Some(tokio::time::Instant::from_std(deadline))
+    }
+
     /// 按给定有效帧长建一整套接收态。
     fn new(codec: CodecConfig, frame_ms: u32) -> Result<Self, AudioError> {
         let frame_ms = frame_ms.max(1);
@@ -3967,13 +4090,19 @@ fn receive_audio(
     seq: u32,
     payload: &[u8],
 ) {
+    let mut queued = false;
     let report = receiver.receive(seq, payload, |frame, emission| {
-        playback
+        let accepted = playback
             .as_ref()
-            .is_none_or(|handle| push_playback_frame(handle, frame, emission, conceal_ceiling))
+            .is_none_or(|handle| push_playback_frame(handle, frame, emission, conceal_ceiling));
+        queued |= playback.is_some() && emission == Emission::Real && accepted;
+        accepted
     });
 
     if let Ok(mut telemetry) = session.telemetry.lock() {
+        if queued {
+            telemetry.rx_queued.record(seq, now_monotonic_us());
+        }
         telemetry.record_expected_frames(report.expected);
         telemetry.record_lost(report.lost);
         telemetry.record_plc_frames(report.plc);
@@ -5289,6 +5418,9 @@ fn playout_main(
     let mut catchup_active = false;
 
     'playout: while !stop.load(Ordering::Relaxed) {
+        if primed && let Ok(mut state) = sync.lock() {
+            state.next_tick = Some(next_write);
+        }
         // 睡到下一个提交时刻。节奏必须由**本地时钟**决定，数据到没到只影响
         // 「这一拍写什么」，不影响「什么时候写」—— 否则每一个网络到达抖动都会直接
         // 变成出声时间抖动，§7 的「由 epoch 驱动而非到达时间驱动」就落空了。
@@ -6073,4 +6205,6 @@ mod jitter;
 mod nack;
 #[cfg(test)]
 mod playout_tests;
+#[cfg(test)]
+mod sender_tests;
 mod sink_watchdog;

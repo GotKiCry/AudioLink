@@ -39,6 +39,10 @@ class PlaybackCounters(
     private val lastErrorCode = AtomicInteger(ERROR_NONE)
     private val underruns = AtomicLong()
     private val starved = AtomicLong()
+    private var lastTrackUnderruns = 0
+    @Volatile
+    var deviceUnderruns = 0
+        private set
 
     companion object {
         /** [recordWriteError] 之外的"没有错误"哨兵值（0 不是合法错误码，负数才是）。 */
@@ -58,6 +62,19 @@ class PlaybackCounters(
     val sourceUnderruns: Long get() = underruns.get()
 
     val starvedFrames: Long get() = starved.get()
+
+    /** AudioTrack 的系统计数按实例归零。只有播放线程切换实例和采样。 */
+    fun beginTrack() {
+        lastTrackUnderruns = 0
+    }
+
+    fun recordTrackUnderruns(current: Int) {
+        if (current <= lastTrackUnderruns) return
+        val delta = current - lastTrackUnderruns
+        lastTrackUnderruns = current
+        deviceUnderruns = (deviceUnderruns.toLong() + delta).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        events?.record(ProbeEvent.TRACK_UNDERRUN)
+    }
 
     /** 记一次**成功**写入的有效音频帧（负数/0 由调用方先行判掉，这里只做非负防御）。 */
     fun recordWrite(frames: Int) {
@@ -101,6 +118,8 @@ class PlaybackCounters(
 
     /** 全部清零（例如播放器重开）。 */
     fun reset() {
+        beginTrack()
+        deviceUnderruns = 0
         writtenFrames.set(0)
         silence.set(0)
         dropped.set(0)

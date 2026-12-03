@@ -27,6 +27,10 @@ default = []
 # 绑定生成器（仅开发机 / CI 用；不进 Android 产物，故 gate 在 feature 后面）
 bindgen = ["uniffi/cli"]
 
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.15"
+log = "0.4"
+
 [dev-dependencies]
 tempfile = { workspace = true }   # 引擎生命周期用例要一个真实的可写身份目录
 

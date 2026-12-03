@@ -109,6 +109,10 @@ impl UnderrunBreakdown {
 /// 把返回的快照通过控制帧 `STREAM_STATS` 发出去或推给 UI。
 #[derive(Debug)]
 pub struct TelemetryAggregator {
+    pub(crate) tx_primary: crate::supply::FrameMeter,
+    pub(crate) rx_unique: crate::supply::FrameMeter,
+    pub(crate) rx_queued: crate::supply::FrameMeter,
+    pub(crate) tx_queue_drops: u64,
     stream_id: u32,
     codec: CodecStats,
 
@@ -196,6 +200,10 @@ impl TelemetryAggregator {
         Self {
             stream_id,
             codec,
+            tx_primary: Default::default(),
+            rx_unique: Default::default(),
+            rx_queued: Default::default(),
+            tx_queue_drops: 0,
             e2e: SampleStats::new(e2e_capacity),
             jitter: SampleStats::new(jitter_capacity),
             window_expected: 0,
@@ -333,6 +341,10 @@ impl TelemetryAggregator {
     /// B 线分量（docs/73 §2）：满队列拒收 `count` 帧（同一批帧仍按原口径记 `late_drops`）。
     pub fn record_queue_rejects(&mut self, count: u32) {
         self.queue_rejects = self.queue_rejects.saturating_add(count);
+    }
+
+    pub(crate) fn record_tx_queue_drop(&mut self, count: u64) {
+        self.tx_queue_drops = self.tx_queue_drops.saturating_add(count);
     }
 
     /// C 线分量（docs/73 §2）：播放游标追赶越过一拍（同一拍仍按原口径记一次 `underruns`）。

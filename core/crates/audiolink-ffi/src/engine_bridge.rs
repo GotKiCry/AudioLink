@@ -502,6 +502,17 @@ pub async fn engine_start(
     playout: Option<Box<dyn PcmFeed>>,
     capture: Option<Box<dyn PcmPull>>,
 ) -> Result<LocalStatus, FfiError> {
+    #[cfg(target_os = "android")]
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_tag("AudioLink")
+            .with_max_level(log::LevelFilter::Info)
+            .with_filter(
+                android_logger::FilterBuilder::new()
+                    .parse("off,audiolink_supply=info")
+                    .build(),
+            ),
+    );
     on_lifecycle(async move {
         {
             let guard = lock(&ENGINE)?;

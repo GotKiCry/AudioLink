@@ -461,13 +461,19 @@ impl PacketReorderBuffer {
     }
 
     pub(super) fn flush_expired(&mut self, now: Instant) -> ReorderBatch {
-        let mut batch = ReorderBatch::default();
         if (!self.pending.is_empty() && self.reorder_wait().is_zero())
             || self.next_deadline().is_some_and(|deadline| deadline <= now)
         {
-            self.force_earliest(&mut batch.ready);
-            self.refresh_gap(now);
+            return self.release_gap(now);
         }
+        ReorderBatch::default()
+    }
+
+    /// 网络重排窗口到期，或播放端的真实余量已耗尽。
+    pub(super) fn release_gap(&mut self, now: Instant) -> ReorderBatch {
+        let mut batch = ReorderBatch::default();
+        self.force_earliest(&mut batch.ready);
+        self.refresh_gap(now);
         batch
     }
 

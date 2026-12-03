@@ -1371,6 +1371,91 @@ fn reorder_deadline_falls_back_to_plc_and_rejects_the_late_packet() {
     );
     assert!(rms(&output[1].samples) > 0.02);
 }
+
+#[tokio::test]
+async fn reorder_timer_releases_plc_before_an_empty_local_playout_tick() {
+    let packets = encoded_packets(3);
+    let mut state = StreamRxState::new(CodecConfig::m1_default(), 20).unwrap();
+    let (playback, _frames, _marks) = stub_playout_handle(8);
+    let mut output = Vec::new();
+    state.packet_reorder.set_target_frames(3);
+    let start = Instant::now();
+    deliver_reorder_batch(
+        &mut state.audio_receiver,
+        state.packet_reorder.push(0, packets[0].clone(), start),
+        &mut output,
+    );
+    assert!(
+        state
+            .packet_reorder
+            .push(2, packets[2].clone(), start)
+            .ready
+            .is_empty()
+    );
+
+    let next_tick = start + Duration::from_millis(3);
+    playback.sync.lock().unwrap().next_tick = Some(next_tick);
+    let deadline = state.reorder_deadline(Some(&playback)).unwrap();
+    assert_eq!(deadline.into_std(), start + Duration::from_millis(1));
+    wait_for_optional_deadline(Some(deadline)).await;
+    let report = deliver_reorder_batch(
+        &mut state.audio_receiver,
+        state.packet_reorder.release_gap(Instant::now()),
+        &mut output,
+    );
+    assert_eq!(report.plc, 1);
+    assert_eq!(
+        output.iter().map(|frame| frame.seq).collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    assert!(state.reorder_deadline(Some(&playback)).is_none());
+}
+
+#[test]
+fn reorder_deadline_preserves_repair_when_playout_has_time() {
+    let mut state = StreamRxState::new(CodecConfig::m1_default(), 20).unwrap();
+    let (playback, frames, _marks) = stub_playout_handle(8);
+    let start = Instant::now();
+    let network = start + NACK_RETRANSMIT_GRACE;
+    state.packet_reorder.set_target_frames(3);
+    state
+        .packet_reorder
+        .set_retransmit_grace(NACK_RETRANSMIT_GRACE);
+    state.packet_reorder.push(0, vec![0], start);
+    state.packet_reorder.push(2, vec![2], start);
+
+    // 起播攒帧和预约播放由已有重排策略控制。
+    assert_eq!(
+        state.reorder_deadline(Some(&playback)).unwrap().into_std(),
+        network
+    );
+    playback.sync.lock().unwrap().next_tick = Some(start + Duration::from_millis(3));
+    playback.set_schedule(Some(EpochSchedule::new(1, 0, 60)), 0, 960);
+    assert_eq!(
+        state.reorder_deadline(Some(&playback)).unwrap().into_std(),
+        network
+    );
+
+    playback.set_schedule(None, 0, 960);
+    assert!(playback.try_push(frame(99)));
+    assert!(playback.try_push(frame(100)));
+    assert_eq!(
+        state.reorder_deadline(Some(&playback)).unwrap().into_std(),
+        network
+    );
+    frames.try_recv().unwrap();
+    assert_eq!(
+        state.reorder_deadline(Some(&playback)).unwrap().into_std(),
+        start + Duration::from_millis(21)
+    );
+    let repaired = state
+        .packet_reorder
+        .push(1, vec![1], start + Duration::from_millis(15));
+    assert_eq!(
+        repaired.ready.iter().map(|p| p.seq).collect::<Vec<_>>(),
+        [1, 2]
+    );
+}
 // ---------------------------------------------------------------------------
 // §7 预约播放（epoch 驱动排播）
 // ---------------------------------------------------------------------------
@@ -1378,6 +1463,7 @@ fn reorder_deadline_falls_back_to_plc_and_rejects_the_late_packet() {
 #[test]
 fn epoch_schedule_maps_sequence_numbers_to_sample_indices() {
     let sync = PlayoutSync {
+        next_tick: None,
         schedule: None,
         offset_us: 0,
         frame_samples: 960,
@@ -1405,6 +1491,7 @@ fn peek_frame_does_not_consume_the_frame() {
 #[test]
 fn epoch_schedule_gates_playout_by_the_target_time() {
     let sync: PlayoutSyncHandle = Arc::new(Mutex::new(PlayoutSync {
+        next_tick: None,
         schedule: None,
         offset_us: 0,
         frame_samples: 960,

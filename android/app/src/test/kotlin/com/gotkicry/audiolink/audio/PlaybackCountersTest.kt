@@ -29,6 +29,22 @@ class PlaybackCountersTest {
     }
 
     @Test
+    fun deviceUnderrunsAccumulateAcrossTrackRebuilds() {
+        val counters = PlaybackCounters()
+        counters.recordTrackUnderruns(3)
+        counters.recordTrackUnderruns(3)
+        counters.beginTrack()
+        counters.recordTrackUnderruns(0)
+        assertEquals(3, counters.deviceUnderruns)
+        counters.recordTrackUnderruns(1)
+        counters.recordTrackUnderruns(-1)
+        counters.recordTrackUnderruns(2)
+        assertEquals(5, counters.deviceUnderruns)
+        counters.reset()
+        assertEquals(0, counters.deviceUnderruns)
+    }
+
+    @Test
     fun recordWriteErrorCountsAndKeepsLastCode() {
         val c = PlaybackCounters()
         assertEquals(PlaybackCounters.ERROR_NONE, c.lastWriteError)

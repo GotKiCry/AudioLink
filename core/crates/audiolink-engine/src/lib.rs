@@ -41,6 +41,7 @@ pub mod payload;
 pub mod runtime;
 pub mod session;
 pub mod silence;
+mod supply;
 pub mod telemetry;
 
 pub use adaptive::{AdaptiveBitrate, BitrateChange, BitrateReason, LinkSeverity};
