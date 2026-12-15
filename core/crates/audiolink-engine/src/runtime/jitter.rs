@@ -108,9 +108,48 @@ pub(super) fn rescale_depth_frames(frames: usize, from_frame_ms: u32, to_frame_m
     )
 }
 
+/// 1 秒窗口内按「唯一新序号」到达时刻统计最大正向到达偏差（µs）。
+///
+/// 为什么单独统计峰值，而不是只靠 1 Hz 的 P95：
+/// - 10 ms 帧约 100 个到达样本/秒，像「每秒一次 100 ms 停顿」这样的稀疏突发只占 1%，
+///   P95 永远看不见，目标深度不升，只能等真正欠载后每次 +1 帧慢慢爬；
+/// - 只取**正向**偏差（间隔 − 标称帧间隔，负值夹 0）：只有比标称间隔更晚的到达才会让
+///   待播队列变浅甚至欠载；提前到达不会消耗余量；
+/// - 调用方只在 `accepted_new_seq` 时喂入，冗余副本背靠背到达不会污染到达间隔。
+#[derive(Debug, Default)]
+pub(super) struct ArrivalPeakWindow {
+    last_arrival: Option<Instant>,
+    peak_us: Option<u32>,
+}
+
+impl ArrivalPeakWindow {
+    /// 记录一次唯一新序号到达；返回与上一次唯一到达的间隔（µs，首次到达为 `None`）。
+    pub(super) fn record(&mut self, arrived_at: Instant, nominal_us: u32) -> Option<u32> {
+        let previous = self.last_arrival.replace(arrived_at)?;
+        let interval_us = u32::try_from(arrived_at.saturating_duration_since(previous).as_micros())
+            .unwrap_or(u32::MAX);
+        let positive_us = interval_us.saturating_sub(nominal_us);
+        let peak = self.peak_us.get_or_insert(0);
+        *peak = (*peak).max(positive_us);
+        Some(interval_us)
+    }
+
+    /// 取走本窗口峰值并清空；窗口内没有新到达时为 `None`。
+    pub(super) fn take_peak(&mut self) -> Option<u32> {
+        self.peak_us.take()
+    }
+
+    /// 换流 / 重建接收态时清空历史到达，避免跨流制造虚假间隔。
+    pub(super) fn reset(&mut self) {
+        self.last_arrival = None;
+        self.peak_us = None;
+    }
+}
+
 /// 1 Hz 更新的目标深度控制器。
 ///
-/// 升档立即生效；降档要连续稳定 5 个窗口且每次只降一档，避免把短时波动固化为长延迟。
+/// 升档立即生效（P95 正常映射 + 稀疏突发峰值）；降档要连续稳定 5 个窗口且每次只降一档，
+/// 避免把短时波动固化为长延迟。
 #[derive(Debug)]
 pub(super) struct AdaptiveJitterDepth {
     target_frames: usize,
@@ -128,16 +167,30 @@ impl AdaptiveJitterDepth {
         }
     }
 
+    /// 纯 P95 观测（保留既有调用面与正常映射）。
+    #[cfg(test)]
     pub(super) fn observe(
         &mut self,
         jitter_p95_us: Option<u32>,
         underruns: u32,
         frame_us: u32,
     ) -> usize {
+        self.observe_with_peak(jitter_p95_us, None, underruns, frame_us)
+    }
+
+    /// 带稀疏突发峰值观测：峰值映射出的余量高于当前目标时立即升档（有上限），
+    /// 不改变 P95 的 20/40/60…120 ms 映射与 5 窗口降档滞回。
+    pub(super) fn observe_with_peak(
+        &mut self,
+        jitter_p95_us: Option<u32>,
+        burst_peak_us: Option<u32>,
+        underruns: u32,
+        frame_us: u32,
+    ) -> usize {
         let frame_us = u64::from(frame_us.max(1));
         let min_frames = frames_for_ms(MIN_TARGET_MS, self.frame_ms);
         let max_frames = frames_for_ms(MAX_TARGET_MS, self.frame_ms);
-        let measured = jitter_p95_us.map(|jitter| {
+        let map_jitter = |jitter: u32| {
             if u64::from(jitter) <= frame_us / 4 {
                 min_frames
             } else if u64::from(jitter) <= frame_us {
@@ -147,9 +200,13 @@ impl AdaptiveJitterDepth {
                     .unwrap_or(usize::MAX)
                     .min(max_frames)
             }
-        });
+        };
+        let measured = jitter_p95_us.map(map_jitter);
 
         let mut wanted = measured.unwrap_or(self.target_frames);
+        if let Some(peak) = burst_peak_us {
+            wanted = wanted.max(map_jitter(peak));
+        }
         if underruns > 0 {
             wanted = wanted.max(self.target_frames);
         }
@@ -477,16 +534,23 @@ impl PacketReorderBuffer {
         batch
     }
 
+    /// 发现洞时重排窗的固有等待（不含对方额外给的重传 grace）。
+    ///
+    /// 低档只等同批冗余副本的短暂间隙；60 ms 及以上档位拥有一帧真实余量。
+    /// 调用方用它判断一次重传往返是否来得及。
+    pub(super) fn base_gap_wait(&self) -> Duration {
+        if self.target_frames >= self.full_reorder_frames {
+            self.frame_period
+        } else {
+            REDUNDANT_REORDER_GRACE.min(self.frame_period)
+        }
+    }
+
     fn reorder_wait(&self) -> Duration {
         if !self.has_gap() {
             return Duration::ZERO;
         }
-        if self.target_frames >= self.full_reorder_frames {
-            return self.frame_period.max(self.gap_wait());
-        }
-        REDUNDANT_REORDER_GRACE
-            .min(self.frame_period)
-            .max(self.gap_wait())
+        self.base_gap_wait().max(self.gap_wait())
     }
 
     /// 当前该给洞的等待时长：没有洞、或调用方没开窗口时为 0。
@@ -771,6 +835,73 @@ mod tests {
     }
 
     #[test]
+    fn sparse_burst_peak_raises_immediately_and_recovers_with_hysteresis() {
+        let mut depth = AdaptiveJitterDepth::new(20);
+        // 正常低抖动窗口：峰值 0 不改变最小档。
+        assert_eq!(depth.observe_with_peak(Some(2_000), Some(0), 0, 20_000), 1);
+        // 单次 100 ms 峰值：ceil(100 / 20) + 1 = 6 帧（120 ms 上限），立即升档。
+        assert_eq!(
+            depth.observe_with_peak(Some(2_000), Some(100_000), 0, 20_000),
+            6
+        );
+        // 峰值消失后仍按既有滞回：连续 5 个稳定窗口才降一档。
+        for _ in 0..STABLE_WINDOWS_TO_SHRINK - 1 {
+            assert_eq!(depth.observe_with_peak(Some(2_000), None, 0, 20_000), 6);
+        }
+        assert_eq!(depth.observe_with_peak(Some(2_000), None, 0, 20_000), 5);
+        for _ in 0..STABLE_WINDOWS_TO_SHRINK * 4 {
+            depth.observe_with_peak(Some(2_000), None, 0, 20_000);
+        }
+        assert_eq!(depth.target_frames, 1, "峰值消失后最终回到最小档");
+    }
+
+    #[test]
+    fn ten_ms_frames_one_hundred_ms_stall_per_second_raises_target_via_peak() {
+        // 重现「10 ms 帧、每秒一次 100 ms 停顿」：约 100 个到达样本里只有 1 个 110 ms 间隔。
+        // P95 落在正常样本上（映射仍是起步 2 帧），峰值 100 ms 则立刻把目标顶到
+        // ceil(100 / 10) + 1 = 11 帧（110 ms），覆盖这次稀疏突发而无需先欠载。
+        use audiolink_audio::SampleStats;
+
+        let nominal_us = 10_000u32;
+        let mut arrivals = ArrivalPeakWindow::default();
+        let mut jitter = SampleStats::new(256);
+        let start = Instant::now();
+        let mut at = start;
+        assert_eq!(arrivals.record(at, nominal_us), None);
+        for index in 0..100u64 {
+            let step_ms = if index == 50 { 110 } else { 10 };
+            at += Duration::from_millis(step_ms);
+            let interval_us = arrivals.record(at, nominal_us).expect("后续到达都有间隔");
+            jitter.push(interval_us.abs_diff(nominal_us));
+        }
+        let p95 = jitter.summary().map(|summary| summary.p95);
+        let peak = arrivals.take_peak();
+        assert_eq!(p95, Some(0), "P95 对单个稀疏突发是盲区");
+        assert_eq!(
+            peak,
+            Some(100_000),
+            "峰值记录 110 ms 间隔中的 100 ms 正向偏差"
+        );
+
+        let mut depth = AdaptiveJitterDepth::new(10);
+        assert_eq!(
+            depth.observe(Some(2_000), 0, nominal_us),
+            2,
+            "只看 P95 时仍停在起步档"
+        );
+        assert_eq!(
+            depth.observe_with_peak(p95, peak, 0, nominal_us),
+            11,
+            "峰值信号立即升到可覆盖 100 ms 停顿的目标深度"
+        );
+        // 恢复后无峰值，按既有滞回逐步降档（11 帧 → 2 帧需 9 档 × 5 窗口）。
+        for _ in 0..STABLE_WINDOWS_TO_SHRINK * 9 {
+            depth.observe_with_peak(Some(0), None, 0, nominal_us);
+        }
+        assert_eq!(depth.target_frames, 2);
+    }
+
+    #[test]
     fn burst_jitter_gets_bounded_headroom_and_eventually_returns_to_low_latency() {
         let mut depth = AdaptiveJitterDepth::new(20);
         assert_eq!(depth.observe(Some(70_000), 0, 20_000), 5);
@@ -1031,7 +1162,10 @@ mod tests {
     #[test]
     fn retransmit_grace_holds_a_gap_until_the_deadline() {
         let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20));
-        buffer.set_retransmit_grace(Duration::from_millis(30));
+        // 与运行时同一口径：余量足够时由往返预算推导 grace（这里 = 35 ms）。
+        let grace = crate::runtime::nack::retransmit_wait_budget(15_000, 120_000);
+        assert_eq!(grace, Duration::from_millis(35));
+        buffer.set_retransmit_grace(grace);
         let start = Instant::now();
         let batch = push(&mut buffer, 0, start);
         assert_eq!(seqs(&batch), vec![0]);
@@ -1050,7 +1184,8 @@ mod tests {
     #[test]
     fn retransmit_grace_expires_and_original_behaviour_resumes() {
         let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20));
-        buffer.set_retransmit_grace(Duration::from_millis(30));
+        let grace = crate::runtime::nack::retransmit_wait_budget(15_000, 120_000);
+        buffer.set_retransmit_grace(grace);
         let start = Instant::now();
         push(&mut buffer, 0, start);
         push(&mut buffer, 2, start + Duration::from_millis(20));
@@ -1067,7 +1202,8 @@ mod tests {
     #[test]
     fn retransmit_grace_does_not_delay_a_contiguous_stream() {
         let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20));
-        buffer.set_retransmit_grace(Duration::from_millis(30));
+        let grace = crate::runtime::nack::retransmit_wait_budget(15_000, 120_000);
+        buffer.set_retransmit_grace(grace);
         let start = Instant::now();
         let batch = push(&mut buffer, 0, start);
         assert_eq!(seqs(&batch), vec![0]);
@@ -1082,7 +1218,8 @@ mod tests {
     #[test]
     fn closing_retransmit_grace_keeps_only_the_short_redundancy_window() {
         let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20));
-        buffer.set_retransmit_grace(Duration::from_millis(30));
+        let grace = crate::runtime::nack::retransmit_wait_budget(15_000, 120_000);
+        buffer.set_retransmit_grace(grace);
         let start = Instant::now();
         push(&mut buffer, 0, start);
         buffer.set_retransmit_grace(Duration::ZERO);
