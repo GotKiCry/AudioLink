@@ -26,7 +26,8 @@
 //!   `StreamStats.clock_offset_us` / `drift_ppm`，`buffer_level_us` 是「队列里的帧数 × 帧长」的换算值。
 //!   （这里特意区分两件事：算得出 offset **不等于**按 offset 排播，后者是 §7 的 epoch 驱动路径。）
 //! - **冗余双发 / NACK / PCM 掩盖 / 自适应码率**：均已落地 —— 副本都丢时按 §8.1 请求重传
-//!   （重试 ≤ 5 次 / 间隔 10 ms / 窗口 1 s，且只在 RTT < 30 ms 时启用），窗口内补不回来由 PCM 掩盖兜底；
+//!   （重试 ≤ 5 次 / 间隔 10 ms / 窗口 1 s，按实际播放余量给出的往返预算门控），
+//!   窗口内补不回来由 PCM 掩盖兜底；
 //!   码率由 [`crate::adaptive`] 按对端 `STREAM_STATS` 升降级（`docs/19` / `21` / `17` / `23`）。
 //! - **仍未做（记账，不假装）**：立体声→单声道、20 ms→10 ms 帧长（都要动音频路径的全局形状，
 //!   见 `docs/23` 的「未做」）；DAC 延迟补偿（见 [`crate::epoch`] 的模块文档）；**多个发送端之间的
@@ -79,13 +80,13 @@ use crate::payload::{
 };
 use crate::runtime::backlog::{BacklogAction, PlayoutBacklog};
 use crate::runtime::jitter::{
-    AdaptiveJitterDepth, EncodedAudioPacket, INITIAL_TARGET_MS, MAX_TARGET_MS, MIN_TARGET_MS,
-    PacketReorderBuffer, PlayoutDepthAction, PlayoutDepthState, ReorderBatch,
+    AdaptiveJitterDepth, ArrivalPeakWindow, EncodedAudioPacket, INITIAL_TARGET_MS, MAX_TARGET_MS,
+    MIN_TARGET_MS, PacketReorderBuffer, PlayoutDepthAction, PlayoutDepthState, ReorderBatch,
     conceal_ceiling_frames, frames_for_ms, playback_queue_frames, publish_target,
     rescale_depth_frames,
 };
 use crate::runtime::nack::{
-    MissingTracker, NACK_MAX_RTT_US, NACK_RETRANSMIT_GRACE, RetransmitBuffer,
+    MissingTracker, RetransmitBuffer, retransmit_request_allowed, retransmit_wait_budget,
 };
 use crate::runtime::sink_watchdog::SinkWatchdog;
 use crate::session::{SessionEvent, SessionMachine, SessionState};
@@ -2026,7 +2027,6 @@ async fn run_session(
 
     let mut dispatch_stats = DispatchStats::default();
 
-    let mut last_datagram_at: Option<Instant> = None;
     // 共享抖动目标的**起步**值 = 起步档（见 jitter.rs 的 INITIAL_TARGET_MS）。
     let jitter_depth = Arc::new(AtomicUsize::new(frames_for_ms(
         INITIAL_TARGET_MS,
@@ -2034,6 +2034,7 @@ async fn run_session(
     )));
     let mut adaptive_jitter = AdaptiveJitterDepth::new(rx_state.frame_ms);
     let mut arrival_jitter = SampleStats::new(256);
+    let mut arrival_peak = ArrivalPeakWindow::default();
     let mut last_adaptive_underruns = 0u32;
     // docs/73 P0：underruns 三分量的上次读数（变化门控的 1 Hz 日志用；健康链路零噪声）。
     let mut last_breakdown = UnderrunBreakdown::default();
@@ -2066,6 +2067,15 @@ async fn run_session(
 
     loop {
         let reorder_deadline = rx_state.reorder_deadline(playback.as_ref());
+        // NACK 重试由独立 deadline 驱动：可用窗口容不下往返时不挂分支，
+        // 避免每次循环空转到点；next_due 在无洞/窗口过期/5 次用尽时返回 None。
+        let nack_deadline = if nack_request_allowed_now(&connection, playback.as_ref(), &rx_state) {
+            missing
+                .next_due(Instant::now())
+                .map(tokio::time::Instant::from_std)
+        } else {
+            None
+        };
         tokio::select! {
             command = commands.recv() => {
                 let Some(command) = command else { break; };
@@ -2222,6 +2232,7 @@ async fn run_session(
                 let Some(request) = request else { continue; };
                 if matches!(request, ControlRequest::OpenStream(_)) && playback.is_none() {
                     missing.clear();
+                    arrival_peak.reset();
                 }
                 handle_control(
                     &inner,
@@ -2344,22 +2355,20 @@ async fn run_session(
                         let now = Instant::now();
                         // 到达（主包与冗余副本都算）即视为该序号已补上；新出现的洞据此建立（§8.1）。
                         missing.observe(datagram.header.seq, now);
-                        // 有洞才开「等重传」窗口，而且必须先问两个问题：
-                        //   1. 播放队列还有余量吗？等待期间队列只出不进，空着等就是硬静音 ——
-                        //      余量按墙钟 ≥ 40 ms 判（20 ms 档 = 2 帧；10 ms 档中等档 4 帧才启用）；
-                        //   2. 这点预算够重传回来吗？取「两个 RTT + 5 ms」，上限 30 ms（§8.1 的 RTT 门槛）。
-                        // RTT 不满足发送 NACK 的门槛时也不等重传；仍保留冗余副本的短暂重排窗口。
-                        let grace = if connection.rtt_us() < NACK_MAX_RTT_US
-                            && missing.pending() > 0
-                            && playback.as_ref().is_some_and(|handle| {
-                                handle.depth_frames()
-                                    * usize::try_from(rx_state.frame_ms).unwrap_or(1)
-                                    >= 40
-                            })
-                        {
-                            let budget_us = connection.rtt_us().saturating_mul(2).saturating_add(5_000);
-                            let cap_us = u64::try_from(NACK_RETRANSMIT_GRACE.as_micros()).unwrap_or(u64::MAX);
-                            Duration::from_micros(budget_us.min(cap_us))
+                        missing.expire(now);
+                        // 等重传窗口与 NACK 门控由**实际播放余量**决定：
+                        //   grace = min(2×RTT+5 ms, headroom − 10 ms 安全垫, 60 ms 上限)；
+                        // 预算容不下一次往返就既不等也不发，避免把队列抽空制造欠载。
+                        // 是否真的有洞只影响重排等待：无洞时 grace 必须是 0（不拖连续流）。
+                        let nack_budget =
+                            nack_wait_budget(&connection, playback.as_ref(), rx_state.frame_ms);
+                        let nack_allowed = nack_request_allowed_now(
+                            &connection,
+                            playback.as_ref(),
+                            &rx_state,
+                        );
+                        let grace = if missing.pending() > 0 {
+                            nack_budget
                         } else {
                             Duration::ZERO
                         };
@@ -2384,20 +2393,19 @@ async fn run_session(
 
                         // 到达间隔抖动只按每个序号的首个有效副本计算。冗余副本通常与下一主包
                         // 背靠背到达，把它纳入会人为制造约 20 ms 的“抖动”。
-                        if batch.accepted_new_seq && let Ok(telemetry) = session.telemetry.lock() {
-                            telemetry.rx_unique.record(datagram.header.seq, now_monotonic_us());
-                        }
-                        if batch.accepted_new_seq
-                            && let Some(previous) = last_datagram_at.replace(now)
-                        {
-                            let interval_us =
-                                u32::try_from(now.saturating_duration_since(previous).as_micros())
-                                    .unwrap_or(u32::MAX);
+                        if batch.accepted_new_seq {
                             let nominal_us = rx_state.frame_ms.saturating_mul(1_000);
-                            let jitter_us = interval_us.abs_diff(nominal_us);
-                            arrival_jitter.push(jitter_us);
+                            let jitter_us = arrival_peak
+                                .record(now, nominal_us)
+                                .map(|interval_us| interval_us.abs_diff(nominal_us));
+                            if let Some(jitter_us) = jitter_us {
+                                arrival_jitter.push(jitter_us);
+                            }
                             if let Ok(mut telemetry) = session.telemetry.lock() {
-                                telemetry.record_jitter(jitter_us);
+                                telemetry.rx_unique.record(datagram.header.seq, now_monotonic_us());
+                                if let Some(jitter_us) = jitter_us {
+                                    telemetry.record_jitter(jitter_us);
+                                }
                             }
                         }
                         deliver_reordered_audio(
@@ -2411,27 +2419,18 @@ async fn run_session(
                             batch,
                         );
 
-                        // §8.1：把洞变成 `NACK`。门控是**硬条件** —— RTT ≥ 30 ms 时重传只会
-                        // 把延迟尖峰拉得更长，那时「双发 + PCM 掩盖」才是正确的兜底。
-                        if connection.rtt_us() < NACK_MAX_RTT_US {
-                            missing.expire(now);
-                            let requests = missing.due_batch(now);
-
-                            if !requests.is_empty()
-                                && let Ok(list) = NackList::from_slice(&requests)
-                            {
-                                match list.to_datagram_bytes() {
-                                    Ok(bytes) => {
-                                        if let Err(error) = connection.send_datagram(&bytes).await {
-                                            report_error(&inner, &session, &net_error(&error));
-                                        } else if let Ok(mut telemetry) = session.telemetry.lock() {
-                                            telemetry.record_nack();
-                                        }
-                                    }
-                                    Err(error) => report_error(&inner, &session, &error),
-                                }
-                            }
-                        }
+                        // §8.1：把洞变成 `NACK`。与音频包到达路径共用 helper 与同一门控：
+                        // 预算足以容纳一次重传往返才发；重试节奏则由下方独立 deadline 分支驱动，
+                        // 不依赖后续音频包继续到达。
+                        flush_nack_requests(
+                            &inner,
+                            &session,
+                            &connection,
+                            &mut missing,
+                            now,
+                            nack_allowed,
+                        )
+                        .await;
                     }
                     Err(error) => {
                         report_peer_gone(
@@ -2458,6 +2457,24 @@ async fn run_session(
                     ),
                     batch,
                 );
+            }
+
+            _ = wait_for_optional_deadline(nack_deadline) => {
+                let now = Instant::now();
+                let allowed = nack_request_allowed_now(
+                    &connection,
+                    playback.as_ref(),
+                    &rx_state,
+                );
+                flush_nack_requests(
+                    &inner,
+                    &session,
+                    &connection,
+                    &mut missing,
+                    now,
+                    allowed,
+                )
+                .await;
             }
 
             frame = next_encoded(&mut capture, send_queue_budget, &session.telemetry) => {
@@ -2574,6 +2591,7 @@ async fn run_session(
                     }
                 }
                 let estimate = clock_estimate_of(&session);
+                let adaptive_burst_peak = arrival_peak.take_peak();
                 let adaptive_jitter_p95 = arrival_jitter.summary().map(|summary| summary.p95);
                 arrival_jitter.clear();
                 let (snapshot, breakdown, depth_drops) = match session.telemetry.lock() {
@@ -2618,8 +2636,9 @@ async fn run_session(
                 last_adaptive_underruns = snapshot.underruns;
                 let observed_target = jitter_depth.load(Ordering::Relaxed);
                 adaptive_jitter.raise_to(observed_target);
-                let desired_target = adaptive_jitter.observe(
+                let desired_target = adaptive_jitter.observe_with_peak(
                     adaptive_jitter_p95,
+                    adaptive_burst_peak,
                     new_underruns,
                     rx_state.frame_us,
                 );
@@ -4168,6 +4187,92 @@ fn deliver_reordered_audio(
     }
     for EncodedAudioPacket { seq, payload, .. } in batch.ready {
         receive_audio(session, receiver, playback, conceal_ceiling, seq, &payload);
+    }
+}
+
+/// 当前播放链路还能撑到下一次欠载的墙钟余量（µs）。
+///
+/// 口径与 [`PlayoutHandle::limit_reorder_deadline`] 一致：下一拍之前的时间 +
+/// 待播队列帧数 × 帧长 —— 队列即使暂时为空，距离下一拍欠载也还有 `next_tick - now`
+/// 的真实余量（例如刚取走一帧后 `depth_frames() == 0`，但下一拍在 ~20 ms 后）。
+/// 只数队列帧会把「刚好取走」误判成零余量，导致本可赶在下一拍前回来的重传被整段拒绝。
+fn playback_headroom_us(playback: Option<&PlayoutHandle>, frame_ms: u32) -> u64 {
+    let Some(handle) = playback else {
+        return 0;
+    };
+    let period_us = u64::from(frame_ms.max(1)).saturating_mul(1_000);
+    let queued_us = u64::try_from(handle.depth_frames())
+        .unwrap_or(u64::MAX)
+        .saturating_mul(period_us);
+    let until_next_tick_us = handle
+        .sync
+        .lock()
+        .ok()
+        .and_then(|sync| sync.next_tick)
+        .and_then(|tick| {
+            u64::try_from(tick.saturating_duration_since(Instant::now()).as_micros()).ok()
+        })
+        .unwrap_or(0);
+    until_next_tick_us.saturating_add(queued_us)
+}
+
+/// 当前 NACK 重排等待预算；0 表示余量容不下一次往返等待，不额外等重传。
+fn nack_wait_budget(
+    connection: &Connection,
+    playback: Option<&PlayoutHandle>,
+    frame_ms: u32,
+) -> Duration {
+    retransmit_wait_budget(
+        connection.rtt_us(),
+        playback_headroom_us(playback, frame_ms),
+    )
+}
+
+/// 当前 NACK 请求门控：重排窗实际可保留洞的窗口（固有等待与 grace 预算取大）足以覆盖往返。
+fn nack_request_allowed_now(
+    connection: &Connection,
+    playback: Option<&PlayoutHandle>,
+    rx_state: &StreamRxState,
+) -> bool {
+    let hold_window = rx_state
+        .packet_reorder
+        .base_gap_wait()
+        .max(nack_wait_budget(connection, playback, rx_state.frame_ms));
+    retransmit_request_allowed(connection.rtt_us(), hold_window)
+}
+
+/// 统一的 NACK 发送路径（音频包到达路径与定时到期分支共用）。
+///
+/// 先按 `allowed` 门控并清理过期条目；`due_batch` 会当场推进重试计数并推进 `next_at`，
+/// 因此无论本轮有没有发出去，定时分支下一次都只会在真正的下次到期时刻醒来。
+async fn flush_nack_requests(
+    inner: &Arc<Inner>,
+    session: &Arc<PeerSession>,
+    connection: &Connection,
+    missing: &mut MissingTracker,
+    now: Instant,
+    allowed: bool,
+) {
+    missing.expire(now);
+    if !allowed {
+        return;
+    }
+    let requests = missing.due_batch(now);
+    if requests.is_empty() {
+        return;
+    }
+    let Ok(list) = NackList::from_slice(&requests) else {
+        return;
+    };
+    match list.to_datagram_bytes() {
+        Ok(bytes) => {
+            if let Err(error) = connection.send_datagram(&bytes).await {
+                report_error(inner, session, &net_error(&error));
+            } else if let Ok(mut telemetry) = session.telemetry.lock() {
+                telemetry.record_nack();
+            }
+        }
+        Err(error) => report_error(inner, session, &error),
     }
 }
 

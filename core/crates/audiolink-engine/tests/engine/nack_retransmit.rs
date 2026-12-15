@@ -144,6 +144,188 @@ impl Drop for LossRelay {
     }
 }
 
+/// 先把 0..=7 帧攒成一批放行、丢掉第 8 帧并放行第 9 帧，此后丢弃所有音频大包。
+///
+/// 这样接收端在极短时间内看到唯一序号 0..=7、9：既生成一个确定的洞（8），又攒出足够
+/// 的播放余量，且此后**没有任何新音频包到达**，只能靠 MissingTracker 的定时分支重发 NACK。
+struct SingleHoleRelay {
+    addr: SocketAddr,
+    task: tokio::task::JoinHandle<()>,
+    forwarded_audio: Arc<AtomicU64>,
+    dropped_audio: Arc<AtomicU64>,
+    released: Arc<AtomicU64>,
+    armed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl SingleHoleRelay {
+    async fn start(upstream: SocketAddr) -> Self {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.expect("中继绑定");
+        let addr = socket.local_addr().expect("中继地址");
+        let socket = Arc::new(socket);
+        let forwarded_audio = Arc::new(AtomicU64::new(0));
+        let dropped_audio = Arc::new(AtomicU64::new(0));
+        let released = Arc::new(AtomicU64::new(0));
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (forwarded, dropped, released_counter, armed_flag) = (
+            forwarded_audio.clone(),
+            dropped_audio.clone(),
+            released.clone(),
+            armed.clone(),
+        );
+        let task = tokio::spawn(async move {
+            let mut buf = vec![0u8; 4096];
+            let mut client: Option<SocketAddr> = None;
+            let mut audio_count = 0_u64;
+            let mut held: Vec<Vec<u8>> = Vec::new();
+            while let Ok((len, from)) = socket.recv_from(&mut buf).await {
+                let client_to_server = from != upstream;
+                let to = if client_to_server {
+                    client = Some(from);
+                    upstream
+                } else {
+                    match client {
+                        Some(client) => client,
+                        None => continue,
+                    }
+                };
+
+                // 开流后客户端→服务端的大包就是音频数据报（握手已在 arm 之前完成，控制/探测包很小）。
+                if client_to_server && len >= 200 && armed_flag.load(Ordering::Relaxed) {
+                    audio_count += 1;
+                    // 主/冗余顺序：1..=15 得到唯一 0..=7；16/17 含 frame8 主包与副本；18 是 frame9 主包。
+                    if audio_count <= 15 {
+                        held.push(buf[..len].to_vec());
+                        continue;
+                    }
+                    if audio_count == 18 {
+                        for packet in held.drain(..) {
+                            let _ = socket.send_to(&packet, to).await;
+                            forwarded.fetch_add(1, Ordering::Relaxed);
+                        }
+                        let _ = socket.send_to(&buf[..len], to).await;
+                        forwarded.fetch_add(1, Ordering::Relaxed);
+                        released_counter.store(audio_count, Ordering::Relaxed);
+                        continue;
+                    }
+                    dropped.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                let _ = socket.send_to(&buf[..len], to).await;
+            }
+        });
+        Self {
+            addr,
+            task,
+            forwarded_audio,
+            dropped_audio,
+            released,
+            armed,
+        }
+    }
+
+    fn arm(&self) {
+        self.armed.store(true, Ordering::Relaxed);
+    }
+
+    fn forwarded(&self) -> u64 {
+        self.forwarded_audio.load(Ordering::Relaxed)
+    }
+
+    fn dropped(&self) -> u64 {
+        self.dropped_audio.load(Ordering::Relaxed)
+    }
+
+    fn released(&self) -> bool {
+        self.released.load(Ordering::Relaxed) > 0
+    }
+}
+
+impl Drop for SingleHoleRelay {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// 没有新音频包到达时，NACK 重试仍由独立定时分支按 10 ms 节奏重新发送。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nack_retries_continue_without_new_audio_packets() {
+    let dir = tempfile::TempDir::new().expect("临时目录");
+    let frame_ms = 20_u32;
+
+    let mut send_config = EngineConfig::new("sender", dir.path().join("sender"));
+    send_config.listen = "127.0.0.1:0".parse().unwrap();
+    send_config.codec.frame_ms = frame_ms;
+    send_config.capture = Some(Arc::new(move || {
+        Ok(Box::new(SyntheticCapture::new(frame_ms, 440.0)?))
+    }));
+
+    let mut recv_config = EngineConfig::new("receiver", dir.path().join("receiver"));
+    recv_config.listen = "127.0.0.1:0".parse().unwrap();
+    recv_config.codec.frame_ms = frame_ms;
+    recv_config.playout = Some(Arc::new(|| {
+        Ok(Box::new(NullPlayout::new(60)) as Box<dyn PlayoutSink>)
+    }));
+
+    let receiver = Engine::start(recv_config).await.expect("接收引擎");
+    let accept = receiver.spawn_accept_loop();
+    let receiver_id = receiver.info().id;
+    let relay = SingleHoleRelay::start(receiver.local_addr()).await;
+    let sender = Engine::start(send_config).await.expect("发送引擎");
+    let sender_id = sender.info().id;
+
+    tokio::time::timeout(Duration::from_secs(20), async {
+        sender
+            .connect(relay.addr)
+            .await
+            .expect("连接应当直接成功（无认证）");
+        while !sender
+            .peers()
+            .iter()
+            .any(|peer| peer.id == receiver_id && peer.state == SessionState::Streaming)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // 握手完成后再武装：只拦开流后的音频大包，不干扰 TLS/QUIC 握手。
+        relay.arm();
+        sender.start_send(receiver_id).await.expect("开流");
+        while !relay.released() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // 首个洞在 seq9 到达时立即发一次 NACK；此后不再放行任何音频包，只有 10 ms 定时分支
+        // 能让 nack_count 继续增长到 5 次上限。
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    })
+    .await
+    .expect("20 s 内应完成建链、注入洞并等待重试");
+
+    let stats = receiver.telemetry(sender_id).expect("接收侧遥测");
+
+    sender.shutdown().await;
+    receiver.shutdown().await;
+    accept.abort();
+
+    println!(
+        "单洞中继：转发 {} / 丢弃 {}；接收侧 nack_count={} plc_count={} late_drops={} underruns={} buffer_level_us={}",
+        relay.forwarded(),
+        relay.dropped(),
+        stats.nack_count,
+        stats.plc_count,
+        stats.late_drops,
+        stats.underruns,
+        stats.buffer_level_us,
+    );
+    assert_eq!(
+        relay.forwarded(),
+        16,
+        "应恰好放行 0..=7 与 9 共 16 个音频数据报"
+    );
+    assert!(relay.dropped() > 0, "洞后的音频包应全部被丢弃");
+    assert_eq!(
+        stats.nack_count, 5,
+        "没有新音频包时也应通过定时分支把 5 次重试发完"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn nack_recovers_injected_loss_without_playback_holes() {
     let dir = tempfile::TempDir::new().expect("临时目录");

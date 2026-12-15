@@ -1421,11 +1421,12 @@ fn reorder_deadline_preserves_repair_when_playout_has_time() {
     let mut state = StreamRxState::new(CodecConfig::m1_default(), 20).unwrap();
     let (playback, frames, _marks) = stub_playout_handle(8);
     let start = Instant::now();
-    let network = start + NACK_RETRANSMIT_GRACE;
+    // 显式一个介于「1 帧余量 21 ms」与「2 帧余量 41 ms」之间的有界 grace，验证重排死线
+    // 既不无故提前，也不会越过播放端余量兜底。
+    let grace = Duration::from_millis(30);
+    let network = start + grace;
     state.packet_reorder.set_target_frames(3);
-    state
-        .packet_reorder
-        .set_retransmit_grace(NACK_RETRANSMIT_GRACE);
+    state.packet_reorder.set_retransmit_grace(grace);
     state.packet_reorder.push(0, vec![0], start);
     state.packet_reorder.push(2, vec![2], start);
 
@@ -1451,7 +1452,8 @@ fn reorder_deadline_preserves_repair_when_playout_has_time() {
     frames.try_recv().unwrap();
     assert_eq!(
         state.reorder_deadline(Some(&playback)).unwrap().into_std(),
-        start + Duration::from_millis(21)
+        start + Duration::from_millis(21),
+        "队列只剩 1 帧时仍由 limit_reorder_deadline 在欠载前 2 ms 强制释放"
     );
     let repaired = state
         .packet_reorder
@@ -1459,6 +1461,90 @@ fn reorder_deadline_preserves_repair_when_playout_has_time() {
     assert_eq!(
         repaired.ready.iter().map(|p| p.seq).collect::<Vec<_>>(),
         [1, 2]
+    );
+}
+
+#[test]
+fn retransmit_grace_follows_actual_playout_headroom() {
+    let (playback, _frames, _marks) = stub_playout_handle(12);
+    // 10 ms 起步档：队列只有 1 帧 = 10 ms，扣掉 10 ms 安全垫后预算为 0。
+    assert!(playback.try_push(frame(0)));
+    assert_eq!(playback_headroom_us(Some(&playback), 10), 10_000);
+    assert_eq!(
+        nack_wait_budget_for_test(1_000, Some(&playback), 10),
+        Duration::ZERO
+    );
+    // 再有一帧（20 ms 余量）后回环 RTT 可覆盖 2×RTT+5 = 7 ms。
+    assert!(playback.try_push(frame(1)));
+    assert_eq!(playback_headroom_us(Some(&playback), 10), 20_000);
+    assert_eq!(
+        nack_wait_budget_for_test(1_000, Some(&playback), 10),
+        Duration::from_millis(7)
+    );
+    // 刚取走一帧、队列为空时，下一拍之前的时间同样是可用余量（与 limit_reorder_deadline 同口径）。
+    let (primed, primed_frames, _marks) = stub_playout_handle(8);
+    primed.sync.lock().unwrap().next_tick = Some(Instant::now() + Duration::from_millis(20));
+    while primed_frames.try_recv().is_ok() {}
+    let headroom = playback_headroom_us(Some(&primed), 10);
+    assert!(
+        headroom >= 10_000,
+        "队列为空但下一拍在 20 ms 后，应保留下一拍前余量，实得 {headroom} µs"
+    );
+
+    // 20 ms 起步档 1 帧 = 20 ms 余量，也足够回环往返。
+    let (standard, _frames, _marks) = stub_playout_handle(8);
+    assert!(standard.try_push(frame(0)));
+    assert_eq!(
+        nack_wait_budget_for_test(1_000, Some(&standard), 20),
+        Duration::from_millis(7)
+    );
+}
+
+/// 测试用：与运行时的 `nack_wait_budget` 同公式（不依赖真实 Connection）。
+fn nack_wait_budget_for_test(
+    rtt_us: u64,
+    playback: Option<&PlayoutHandle>,
+    frame_ms: u32,
+) -> Duration {
+    retransmit_wait_budget(rtt_us, playback_headroom_us(playback, frame_ms))
+}
+
+#[test]
+fn retransmit_within_budget_avoids_plc() {
+    let packets = encoded_packets(3);
+    let now = Instant::now();
+    let mut reorder = PacketReorderBuffer::new(Duration::from_millis(20));
+    reorder.set_target_frames(2);
+    let grace = retransmit_wait_budget(5_000, 80_000);
+    assert_eq!(grace, Duration::from_millis(15));
+    reorder.set_retransmit_grace(grace);
+    let mut receiver = AudioReceiver::new(CodecConfig::m1_default()).unwrap();
+    let mut output = Vec::new();
+
+    deliver_reorder_batch(
+        &mut receiver,
+        reorder.push(0, packets[0].clone(), now),
+        &mut output,
+    );
+    assert!(
+        reorder
+            .push(2, packets[2].clone(), now + Duration::from_millis(20))
+            .ready
+            .is_empty(),
+        "有洞时先等重传预算"
+    );
+    let deadline = reorder.next_deadline().expect("有洞就有重传死线");
+    let repaired = reorder.push(1, packets[1].clone(), now + Duration::from_millis(30));
+    assert!(
+        now + Duration::from_millis(30) < deadline,
+        "重传在预算内回来（deadline {deadline:?}）"
+    );
+    let report = deliver_reorder_batch(&mut receiver, repaired, &mut output);
+    assert_eq!(report.plc, 0, "预算内重传回来不应产生 PLC");
+    assert_eq!(report.lost, 0);
+    assert_eq!(
+        output.iter().map(|frame| frame.seq).collect::<Vec<_>>(),
+        [0, 1, 2]
     );
 }
 // ---------------------------------------------------------------------------
