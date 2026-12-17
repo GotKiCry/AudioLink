@@ -45,6 +45,37 @@ Write-Host "license-audit: 采集 cargo metadata ..."
 & cargo metadata --format-version 1 --all-features 2>$null | Set-Content -Path $cargoJson -Encoding utf8
 if ($LASTEXITCODE -ne 0) { throw "cargo metadata 失败（exit $LASTEXITCODE）" }
 
+# NSH（nsh/ext/audiolink-nsh-bridge）是独立 Cargo workspace（自己的 Cargo.lock / 1.99.1
+# 工具链），不在根 workspace 的 cargo metadata 里；它的依赖（nsh-core / nsh-updater 及其
+# 传递依赖）会随 NSH Shell 分发，必须并入同一份审计与声明。从 %TEMP% 调用避免根
+# .cargo/config.toml 的 build.target 影响它；按 name+version+source 去重合并到 root JSON。
+$nshExtManifest = Join-Path $root "nsh/ext/audiolink-nsh-bridge/Cargo.toml"
+if (Test-Path $nshExtManifest) {
+    Write-Host "license-audit: 采集 nsh/ext cargo metadata ..."
+    $nshJson = Join-Path $tmp "cargo-metadata-nsh-ext.json"
+    Push-Location $env:TEMP
+    try {
+        & cargo metadata --format-version 1 --all-features --locked --manifest-path $nshExtManifest 2>$null | Set-Content -Path $nshJson -Encoding utf8
+        $nshCode = $LASTEXITCODE
+    }
+    finally {
+        Pop-Location
+    }
+    if ($nshCode -ne 0) { throw "nsh/ext cargo metadata 失败（exit $nshCode）" }
+    $rootMeta = Get-Content -Path $cargoJson -Raw | ConvertFrom-Json -Depth 100
+    $nshMeta = Get-Content -Path $nshJson -Raw | ConvertFrom-Json -Depth 100
+    $seenPackages = [System.Collections.Generic.HashSet[string]]::new()
+    $mergedPackages = [System.Collections.Generic.List[object]]::new()
+    foreach ($package in @($rootMeta.packages) + @($nshMeta.packages)) {
+        $key = "$($package.name)`0$($package.version)`0$($package.source)"
+        if ($seenPackages.Add($key)) { $mergedPackages.Add($package) }
+    }
+    $rootMeta.packages = $mergedPackages.ToArray()
+    $mergedText = $rootMeta | ConvertTo-Json -Depth 100
+    [System.IO.File]::WriteAllText($cargoJson, $mergedText, [System.Text.UTF8Encoding]::new($false))
+    Write-Host "license-audit: 合并 nsh/ext 后 packages=$($mergedPackages.Count)"
+}
+
 $npmJson = $null
 if (-not $SkipNpm) {
     $desktop = Join-Path $root "desktop"
@@ -92,8 +123,52 @@ if ($npmJson) { $cargoArgs += @("--npm", $npmJson) }
 if ($Notices) {
     $noticesFull = Join-Path $root $NoticesPath
     $cargoArgs += @("--notices", $noticesFull)
+}
+
+Push-Location $root
+& cargo @cargoArgs
+$auditCode = $LASTEXITCODE
+Pop-Location
+
+function Convert-ToLf {
+    param([string]$Path)
+    if (-not (Test-Path $Path)) { return }
+    $text = [System.IO.File]::ReadAllText($Path)
+    $normalized = $text.Replace("`r`n", "`n")
+    if ($normalized -ne $text) {
+        [System.IO.File]::WriteAllText($Path, $normalized, [System.Text.UTF8Encoding]::new($false))
+    }
+}
+
+if ($auditCode -eq 0) {
+    # Some registry LICENSE files carry CRLF; keep generated artifacts LF to
+    # match .gitattributes (`* text=auto eol=lf`) and avoid whole-file diffs.
+    Convert-ToLf (Join-Path $root $Report)
+    if ($Notices) { Convert-ToLf (Join-Path $root $NoticesPath) }
+}
+
+if ($auditCode -eq 1) {
+    Write-Host "license-audit: 发现禁止许可 —— 发布前必须处理（报告：$Report）"
+    exit 1
+}
+if ($auditCode -ne 0) { throw "license-audit 失败（exit $auditCode）" }
+
+# NSH AAR 是二进制产物，license-audit 不能解析 libnsh.so 内嵌依赖；把人工按
+# NSH v0.10.0 官方源码/Cargo metadata 核对好的组件清单追加到报告与声明（单一生成流程）。
+$nshComponentsMd = Join-Path $root "docs/compliance/nsh-aar-components.md"
+if (Test-Path $nshComponentsMd) {
+    $section = "`n`n---`n`n" + (Get-Content -Path $nshComponentsMd -Raw)
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    [System.IO.File]::AppendAllText((Join-Path $root $Report), $section, $utf8NoBom)
+    if ($Notices) {
+        [System.IO.File]::AppendAllText((Join-Path $root $NoticesPath), $section, $utf8NoBom)
+    }
+    Write-Host "license-audit: 已追加 NSH AAR 运行时组件清单（docs/compliance/nsh-aar-components.md）"
+}
+
+if ($Notices) {
     # 顺带同步一份到 Android assets：那边的「开源许可」页从 assets 读（随 APK 分发，离线可看）。
-    # 放在这一步是为了**只有一个生成源** —— 手工复制迟早会漂移。
+    # 放在生成之后是为了**只有一个生成源** —— 手工复制迟早会漂移；之前放在生成前会把旧版拷进 assets。
     if ($SkipAndroid) {
         # 逃生门必须收口在这里：那份声明不含 Android 一栏，而 assets 会随 APK 发出去 ——
         # 同步它等于把不完整的声明打进包里（正是本脚本要防的事）。
@@ -103,19 +178,9 @@ if ($Notices) {
     else {
         $assetsDir = Join-Path $root "android/app/src/main/assets"
         New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
-        Copy-Item -Path $noticesFull -Destination (Join-Path $assetsDir "THIRD-PARTY-NOTICES.md") -Force
+        Copy-Item -Path (Join-Path $root $NoticesPath) -Destination (Join-Path $assetsDir "THIRD-PARTY-NOTICES.md") -Force
         Write-Host "license-audit: 已同步声明到 android/app/src/main/assets/"
     }
 }
 
-Push-Location $root
-& cargo @cargoArgs
-$auditCode = $LASTEXITCODE
-Pop-Location
-
-if ($auditCode -eq 1) {
-    Write-Host "license-audit: 发现禁止许可 —— 发布前必须处理（报告：$Report）"
-    exit 1
-}
-if ($auditCode -ne 0) { throw "license-audit 失败（exit $auditCode）" }
 Write-Host "license-audit: OK（报告：$Report）"

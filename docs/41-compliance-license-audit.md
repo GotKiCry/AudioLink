@@ -3,6 +3,8 @@
 > ⚠️ **历史记录说明（2026-09-22 补）**：本文记录的是 **PIN 配对 / 信任库时代**的交付事实与证据。
 > 该认证机制已在本轮整体移除（现在连上即用：没有配对码、没有白名单），本文中的配对步骤、PIN 验收数字与
 > 信任判定均**不再对应当前实现**，只作为当时的交付记账保留 —— 现状见 `docs/72-remove-pairing.md`。
+>
+> **2026-12-17 M5 补充（NSH 许可收口）**：`tools/license-audit.ps1` 现会合并 `nsh/ext/audiolink-nsh-bridge` 独立 workspace 的 `cargo metadata`（NSH 壳依赖进入 Rust 审计与声明，不再只看根 workspace），并在报告/声明末尾追加人工按 NSH v0.10.0 官方源码 + AAR 符号核对的内嵌运行时组件清单 `docs/compliance/nsh-aar-components.md`（完整 JSON 组件表 `nsh-aar-components.json`）。`-Notices` 现先生成再同步到 `android/app/src/main/assets/`（修正原先在生成前复制导致 assets 落后一版的问题）。审计结果：Rust 839 包 / 前端 154 / Android 114，denied 0；NSH AAR 清单明确列出 QuickJS-JIT（MIT，内嵌 QuickJS C MIT）、wgpu/naga/taffy/skrifa/resvg/tiny-skia/brotli/html5ever/syntect/ropey/imara-diff/vte/zstd/rustls/tokio（各 crate 原始声明）以及 KaTeX OFL-1.1 字体 / emoji MIT+Unicode-3.0 数据（OFL-1.1 按 `notice` 人工确认）。详细证据与未验项见 `docs/84-nsh-migration-m5.md`。
 
 > 日期 **2026-09-16**。一句话：发布前必须回答「这些依赖允许我这样分发吗」，
 > 而这轮把它做成了**可重复跑 + 有 CI 护栏**的东西，而不是一次性的人工核查。
