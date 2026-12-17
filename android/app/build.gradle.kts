@@ -53,6 +53,15 @@ android {
 
         // 由 android/scripts/build-rust.ps1 生成的 Rust 内核（UniFFI 绑定 + .so）
         // 产物路径：app/src/main/jniLibs/<abi>/libaudiolink_core.so
+
+        // M2：NSH 嵌入壳开关（ShellPreference 的默认值）。默认启用 NSH NshView；
+        // 可用 -PnshShellDefault=false 构建默认走旧 Compose 界面的包做回归/回退验证。
+        // 运行时仍可在 NSH 设置页 ↔ 旧 Compose 设置页双向切换（SharedPreferences 覆盖）。
+        buildConfigField(
+            "boolean",
+            "NSH_SHELL_DEFAULT",
+            providers.gradleProperty("nshShellDefault").getOrElse("true").lowercase(),
+        )
     }
 
     /**
@@ -167,6 +176,11 @@ dependencies {
     // 只有它带 libjnidispatch.so（plain jar 是 JVM 版，真机上会 UnsatisfiedLinkError）。
     // 版本查询日期：2026-09-14（来源 repo1.maven.org 的 net.java.dev.jna:jna maven-metadata.xml，release=5.19.1）
     implementation("net.java.dev.jna:jna:5.19.1@aar")
+
+    // M2：NSH 嵌入运行时（官方 v0.10.0 nsh-embed-android.zip 的 release nsh.aar，
+    // SHA-256 9fc0b6373dbbbbeab8941216e7a612663763fe2611647b791c57dc67acd41af7）。
+    // 文件依赖而非远程仓库：版本与报告里的产物一一对应、离线可复现。
+    implementation(files("libs/nsh.aar"))
 
     // 注意：不引入 okhttp / ExoPlayer / AndroidAsync —— 旧版的整块 HTTP 管理面已被移除
     debugImplementation("androidx.compose.ui:ui-tooling")

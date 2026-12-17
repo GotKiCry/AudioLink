@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -21,9 +22,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gotkicry.audiolink.capture.CaptureSourceKind
 import com.gotkicry.audiolink.capture.MediaProjectionRequestActivity
 import com.gotkicry.audiolink.service.AudioLinkService
+import com.gotkicry.audiolink.shell.NshHostBridge
+import com.gotkicry.audiolink.shell.NshHostProtocol
+import com.gotkicry.audiolink.shell.ShellPreference
 import com.gotkicry.audiolink.ui.screens.AudioLinkRoot
 import com.gotkicry.audiolink.ui.theme.ThemeMode
 import com.gotkicry.audiolink.ui.theme.ThemePreference
+import com.longbridge.nsh.NshView
 
 /**
  * 单页信息架构（docs/08-ui-spec.md §3.1）：M1 落地「本机状态」这一半 ——
@@ -37,17 +42,73 @@ import com.gotkicry.audiolink.ui.theme.ThemePreference
  *
  * 界面本体全部在 `ui/` 下：主题与设计 token 在 `ui/theme`，屏幕在 `ui/screens`，
  * 共享控件在 `ui/components`，文案在 `ui/i18n`。这里只剩"把用户动作转成服务请求"。
+ *
+ * M2：默认用 NSH 嵌入壳（[NshView] 加载 `assets/nsh/bundle.nshc`，经 host 通道调
+ * [NshHostBridge]）。旧 Compose 界面完整保留为 feature flag 回退：盘上
+ * [ShellPreference]（默认 = BuildConfig.NSH_SHELL_DEFAULT，可 `-PnshShellDefault=false` 构建）
+ * 决定走哪条分支；NSH 设置页的「切换到经典界面」与旧 Compose 设置页的「切换到新版 NSH 界面」
+ * 互相切换（写盘后 `recreate()`）。两条路径共享同一个 `AudioLinkService` 与权限/投影流程。
  */
 class MainActivity : ComponentActivity() {
+
+    private var nshView: NshView? = null
+    private var nshBridge: NshHostBridge? = null
+
+    /**
+     * NSH 分支用的运行时权限入口。legacy Compose 分支仍用 Composable 里的
+     * `rememberLauncherForActivityResult`（行为不变）；这里用 Activity 级 launcher 因为
+     * host 命令回调来自 [NshHostBridge]，不是 Composable 作用域。
+     */
+    private val nshNotificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _: Boolean -> }
+
+    private var nshRecordAudioPending: ((Boolean) -> Unit)? = null
+    private val nshRecordAudioPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted: Boolean ->
+        val pending = nshRecordAudioPending
+        nshRecordAudioPending = null
+        pending?.invoke(granted)
+    }
+
+    /** host 通道命令用：Android 13+ 未授权时请求通知权限（拒绝不阻止前台服务）。 */
+    fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            nshNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    /** host 通道命令用：麦克风权限拿到后才让调用方切源（拒绝时保持原发送源）。 */
+    fun requestRecordAudioPermission(onResult: (Boolean) -> Unit) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            onResult(true)
+            return
+        }
+        nshRecordAudioPending = onResult
+        nshRecordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    /** 系统深浅（NSH 壳跟随系统外观；旧 Compose 仍以 ThemePreference 为准）。 */
+    private fun isSystemDark(): Boolean =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
 
     /** 主题偏好 → 是否深色（`System` 时读系统 `uiMode`）。 */
     private fun resolveDark(mode: ThemeMode): Boolean = when (mode) {
         ThemeMode.Dark -> true
         ThemeMode.Light -> false
-        ThemeMode.System ->
-            (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-                Configuration.UI_MODE_NIGHT_YES
+        ThemeMode.System -> isSystemDark()
     }
+
+    /** 系统栏图标深浅跟随当前生效的界面：NSH 跟系统，旧 Compose 跟 App 主题偏好。 */
+    private fun resolveShellDark(): Boolean =
+        if (ShellPreference.isNshEnabled(this)) isSystemDark() else resolveDark(ThemePreference.read(this))
 
     /**
      * 系统栏：**透明 + 不加 scrim + 图标深浅跟随 App 主题**。
@@ -76,12 +137,18 @@ class MainActivity : ComponentActivity() {
      */
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        applySystemBars(resolveDark(ThemePreference.read(this)))
+        applySystemBars(resolveShellDark())
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        applySystemBars(resolveDark(ThemePreference.read(this)))
+        applySystemBars(resolveShellDark())
+
+        if (ShellPreference.isNshEnabled(this)) {
+            startNshShell()
+            return
+        }
+
         setContent {
             val state by AudioLinkService.state.collectAsStateWithLifecycle()
 
@@ -160,7 +227,78 @@ class MainActivity : ComponentActivity() {
                 },
                 // 界面里换了主题 → 系统栏图标的深浅要跟着换（Activity 不重建，onCreate 不会再跑）。
                 onThemeModeChanged = { mode -> applySystemBars(resolveDark(mode)) },
+                // 旧 Compose 设置页 → 切回 NSH 嵌入壳（写盘后重建 Activity）。
+                onUseNshShell = {
+                    ShellPreference.setNshEnabled(this, true)
+                    recreate()
+                },
             )
         }
+    }
+
+    /**
+     * M2：启动 NSH 嵌入壳。直接 `setContentView(NshView)` 而不是 Compose `AndroidView`：
+     * 让 NshView 自己接收 window insets（edge-to-edge 下安全区/键盘）、自己处理返回键与
+     * 原生视图树，不经过 Compose 的 insets 消费或重组生命周期；旧 Compose 分支原样保留。
+     */
+    private fun startNshShell() {
+        val view = NshView(this)
+        nshView = view
+        view.setErrorListener { message -> Log.e(TAG, "nsh error: $message") }
+        val bridge = NshHostBridge(this, view)
+        nshBridge = bridge
+        view.setParams(
+            mapOf(
+                "bridgeApi" to NshHostProtocol.API_VERSION,
+                "shell" to "android-host",
+            ),
+        )
+        setContentView(view)
+        view.handleNotificationIntent(intent)
+        if (!view.loadAssetBundle("nsh")) {
+            // 资源缺失/损坏时退回旧 Compose 界面而不是留白屏；写盘后重建。
+            Log.e(TAG, "nsh bundle assets/nsh/bundle.nshc could not be loaded; falling back to classic UI")
+            ShellPreference.setNshEnabled(this, false)
+            nshBridge?.close()
+            nshBridge = null
+            nshView = null
+            view.destroy()
+            recreate()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        nshView?.handleNotificationIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        nshBridge?.onResume()
+    }
+
+    override fun onPause() {
+        nshBridge?.onPause()
+        super.onPause()
+    }
+
+    @Deprecated("Android 8 需由 Activity 把返回键交给 NshView；Android 9+ NshView 自行拦截")
+    override fun onBackPressed() {
+        val view = nshView
+        if (view != null && view.handleBack()) return
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
+    }
+
+    override fun onDestroy() {
+        nshBridge?.close()
+        nshBridge = null
+        nshView?.destroy()
+        nshView = null
+        super.onDestroy()
+    }
+
+    private companion object {
+        const val TAG = "AudioLink"
     }
 }

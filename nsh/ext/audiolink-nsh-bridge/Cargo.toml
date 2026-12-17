@@ -1,0 +1,38 @@
+[package]
+name = "audiolink-nsh-bridge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = "0.10.0"
+
+# Real AudioLink core: protocol/types, audio I/O (WASAPI on Windows), QUIC
+# transport, LAN discovery and the engine orchestrator. Path dependencies into
+# the product workspace; the product workspace itself is not modified.
+audiolink-types = { path = "../../../core/crates/audiolink-types" }
+audiolink-proto = { path = "../../../core/crates/audiolink-proto" }
+audiolink-audio = { path = "../../../core/crates/audiolink-audio" }
+audiolink-net = { path = "../../../core/crates/audiolink-net" }
+audiolink-discovery = { path = "../../../core/crates/audiolink-discovery" }
+audiolink-identity = { path = "../../../core/crates/audiolink-identity" }
+audiolink-engine = { path = "../../../core/crates/audiolink-engine" }
+
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Pin rcgen to the product workspace's locked 0.14.10. Newer 0.14.x (0.14.12
+# was resolved on the first independent build) generate a P-384 key by default,
+# while audiolink-identity requires P-256. This keeps the NSH build compatible
+# with existing product identities without changing the root workspace.
+rcgen = "=0.14.10"
+
+[dev-dependencies]
+# Used only by unit tests to exercise the same Ed25519 manifest signature
+# verification the packaged shell's `nsh/updater` relies on.
+nsh-updater = "0.10.0"
+ed25519-dalek = { version = "3", default-features = false, features = ["fast"] }
+base64 = "0.22"

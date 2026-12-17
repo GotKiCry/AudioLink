@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "audiolink-nsh-bridge",
+      "version": "0.1.0",
+      "path": "ext/audiolink-nsh-bridge",
+      "module": "audiolink-nsh-bridge"
+    }
+  ]
+}

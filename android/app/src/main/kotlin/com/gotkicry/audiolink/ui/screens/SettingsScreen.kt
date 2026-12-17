@@ -54,6 +54,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onOpenLicenses: () -> Unit,
     onOpenUpdate: () -> Unit,
+    onUseNshShell: () -> Unit = {},
     scrollState: ScrollState,
     modifier: Modifier = Modifier,
 ) {
@@ -82,6 +83,12 @@ fun SettingsScreen(
             // 低延迟模式：音频链路的档位，独立一张卡（与「外观」这种纯 UI 偏好分开，
             // 因为它有真实代价与兼容要求，不该混在主题选择里被顺手改掉）。
             LowLatencyDeck()
+            // M2：旧 Compose 界面保留为回退；这里可以切回 NSH 嵌入壳（写盘后 Activity 重建）。
+            PanelCard {
+                DeckHeader(strings.nshShellTitle)
+                Text(strings.nshShellHint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SettingsLink(strings.nshShellSwitchToNsh, onUseNshShell)
+            }
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(strings.backgroundTitle, style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
                 PowerWhitelistDeck()

@@ -38,6 +38,8 @@ fun AudioLinkRoot(
     modifier: Modifier = Modifier,
     /** 主题模式变化时的回调（宿主用它同步系统栏图标的深浅）。 */
     onThemeModeChanged: (ThemeMode) -> Unit = {},
+    /** M2：旧 Compose 设置页 → 切回 NSH 嵌入壳（由宿主写偏好并重建 Activity）。 */
+    onUseNshShell: () -> Unit = {},
 ) {
     val context = LocalContext.current
     // 用 LocalConfiguration（configuration-aware）而不是 context.resources.configuration：
@@ -94,6 +96,7 @@ fun AudioLinkRoot(
                         onBack = { showSettings = false },
                         onOpenLicenses = { showLicenses = true },
                         onOpenUpdate = { showUpdate = true },
+                        onUseNshShell = onUseNshShell,
                         scrollState = settingsScroll,
                         modifier = modifier,
                     )
