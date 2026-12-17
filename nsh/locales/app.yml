@@ -267,3 +267,501 @@ footer.realtime:
 errors.title:
   en: Operation failed
   zh-CN: 操作失败
+
+# ---- M2 Android embedded shell (AndroidApp.tsx) ----
+
+m.tab_receive:
+  en: Receive
+  zh-CN: 接收
+
+m.tab_send:
+  en: Send
+  zh-CN: 发送
+
+m.settings:
+  en: Settings
+  zh-CN: 设置
+
+m.back:
+  en: Back
+  zh-CN: 返回
+
+m.bridge_connecting:
+  en: Connecting to Android host…
+  zh-CN: 正在连接 Android 宿主…
+
+m.service_off:
+  en: Foreground service is not running
+  zh-CN: 前台服务未启动
+
+m.service_starting:
+  en: Foreground service running · waiting for engine…
+  zh-CN: 前台服务已启动 · 等待引擎…
+
+m.receiving_live:
+  en: Receiving audio
+  zh-CN: 正在接收播放
+
+m.listening:
+  en: Listening for a host connection
+  zh-CN: 正在监听 · 等待主机连接
+
+m.engine_error:
+  en: Engine error
+  zh-CN: 引擎错误
+
+m.engine_off:
+  en: Engine is not running
+  zh-CN: 引擎未启动
+
+m.start_receive:
+  en: Start receiving
+  zh-CN: 开始接收
+
+m.stop_receive:
+  en: Stop receiving
+  zh-CN: 停止接收
+
+m.node_starting:
+  en: Starting engine…
+  zh-CN: 引擎启动中…
+
+m.engine_title:
+  en: Engine
+  zh-CN: 引擎
+
+m.engine_name:
+  en: Node
+  zh-CN: 节点
+
+m.engine_addr:
+  en: Listen address
+  zh-CN: 监听地址
+
+m.engine_fingerprint:
+  en: Fingerprint
+  zh-CN: 指纹
+
+m.metrics_title:
+  en: Playback
+  zh-CN: 播放状态
+
+m.metric_sample_rate:
+  en: Sample rate
+  zh-CN: 采样率
+
+m.metric_channels:
+  en: Channels
+  zh-CN: 声道
+
+m.metric_buffer:
+  en: Output buffer
+  zh-CN: 输出缓冲
+
+m.metric_underruns:
+  en: Track underruns
+  zh-CN: 系统欠载
+
+m.metric_source_underruns:
+  en: Source underruns
+  zh-CN: 供给欠载
+
+m.metric_frames:
+  en: Frames played
+  zh-CN: 已播放帧
+
+m.metric_low_latency:
+  en: Low latency
+  zh-CN: 低延迟
+
+m.low_latency_on:
+  en: Active
+  zh-CN: 已生效
+
+m.low_latency_off:
+  en: Not active
+  zh-CN: 未生效
+
+m.metric_ring:
+  en: Playout ring
+  zh-CN: 播放环
+
+m.metric_queued:
+  en: Queue level
+  zh-CN: 队列水位
+
+m.value_frames:
+  en: "%{frames} frames"
+  zh-CN: "%{frames} 帧"
+
+m.value_ms:
+  en: "%{ms} ms"
+  zh-CN: "%{ms} ms"
+
+m.value_hz:
+  en: "%{hz} Hz"
+  zh-CN: "%{hz} Hz"
+
+m.value_channels:
+  en: "%{count} ch"
+  zh-CN: "%{count} 声道"
+
+m.peers_title:
+  en: Connected devices
+  zh-CN: 已连接设备
+
+m.peers_count:
+  en: "%{count} devices"
+  zh-CN: "%{count} 台"
+
+m.peers_none_title:
+  en: No connected devices yet
+  zh-CN: 尚未连接设备
+
+m.peers_none_body:
+  en: Connect from a host on the same network, or connect to a host below.
+  zh-CN: 同一局域网的主机可连接本机，也可以在下方连接主机。
+
+m.disconnect:
+  en: Disconnect
+  zh-CN: 断开
+
+m.mute:
+  en: Mute
+  zh-CN: 静音
+
+m.unmute:
+  en: Unmute
+  zh-CN: 取消静音
+
+m.discovered_title:
+  en: Discovered devices
+  zh-CN: 发现的设备
+
+m.refresh:
+  en: Refresh
+  zh-CN: 刷新
+
+m.refreshing:
+  en: Scanning…
+  zh-CN: 扫描中…
+
+m.discovery_searching:
+  en: Searching for hosts on the local network
+  zh-CN: 正在搜索同一局域网内的主机
+
+m.discovery_empty:
+  en: No other devices discovered yet
+  zh-CN: 暂未发现其他设备
+
+m.discovery_failed:
+  en: Could not scan the local network
+  zh-CN: 无法扫描局域网
+
+m.discovery_hint:
+  en: Choose a host to connect
+  zh-CN: 选择一台主机连接
+
+m.connect:
+  en: Connect
+  zh-CN: 连接
+
+m.connected:
+  en: Connected
+  zh-CN: 已连接
+
+m.incompatible:
+  en: Incompatible
+  zh-CN: 协议不兼容
+
+m.manual_title:
+  en: Connect by address
+  zh-CN: 手动连接主机
+
+m.addr_placeholder:
+  en: Host address, e.g. 192.168.1.5
+  zh-CN: 主机地址，例如 192.168.1.5
+
+m.connect_host:
+  en: Connect host
+  zh-CN: 连接主机
+
+m.connecting:
+  en: Connecting…
+  zh-CN: 连接中…
+
+m.send_title:
+  en: Send
+  zh-CN: 发送
+
+m.send_subtitle:
+  en: Capture this phone's audio and stream it to a host
+  zh-CN: 采集这台手机的声音并推送给主机
+
+m.capture_title:
+  en: Capture source
+  zh-CN: 发送源
+
+m.capture_off:
+  en: "Off"
+  zh-CN: 关闭
+
+m.capture_mic:
+  en: Microphone
+  zh-CN: 麦克风
+
+m.capture_loopback:
+  en: System audio
+  zh-CN: 系统内录
+
+m.capture_state:
+  en: Capture
+  zh-CN: 采集状态
+
+m.capture_idle:
+  en: Idle
+  zh-CN: 空闲
+
+m.capture_awaiting:
+  en: Awaiting permission
+  zh-CN: 等待授权
+
+m.capture_starting:
+  en: Starting
+  zh-CN: 启动中
+
+m.capture_running:
+  en: Capturing
+  zh-CN: 采集中
+
+m.capture_stopping:
+  en: Stopping
+  zh-CN: 停止中
+
+m.capture_failed:
+  en: Failed
+  zh-CN: 失败
+
+m.capture_ring:
+  en: Capture ring overflow
+  zh-CN: 采集环溢出
+
+m.capture_available:
+  en: Capture ring available
+  zh-CN: 采集环可读
+
+m.capture_loopback_hint:
+  en: System audio asks for Android's screen capture consent each session. Allow it and return to the app.
+  zh-CN: 系统内录每次会话都需要系统授权；请在授权页允许后返回应用。
+
+m.capture_mic_denied:
+  en: Microphone permission was denied; capture source unchanged.
+  zh-CN: 未授予麦克风权限，发送源保持不变。
+
+m.sender_title:
+  en: Connection and stream
+  zh-CN: 连接与推流
+
+m.sender_state:
+  en: Sender status
+  zh-CN: 发送状态
+
+m.target:
+  en: Target
+  zh-CN: 目标
+
+m.sender_start:
+  en: Start streaming
+  zh-CN: 开始推流
+
+m.sender_stop:
+  en: Stop streaming
+  zh-CN: 停止推流
+
+m.sender_not_connected:
+  en: Not connected to a host
+  zh-CN: 未连接主机
+
+m.sender_connected_idle:
+  en: Connected · not streaming
+  zh-CN: 已连接 · 未推流
+
+m.sender_sending:
+  en: Streaming
+  zh-CN: 发送中
+
+m.telemetry_title:
+  en: Telemetry
+  zh-CN: 遥测
+
+m.metric_rtt:
+  en: Round trip
+  zh-CN: 网络往返
+
+m.metric_loss:
+  en: Packet loss
+  zh-CN: 丢包
+
+m.metric_jitter:
+  en: Jitter P95
+  zh-CN: 抖动 P95
+
+m.metric_bitrate:
+  en: Bitrate
+  zh-CN: 码率
+
+m.metric_plc:
+  en: PLC
+  zh-CN: 丢包隐藏
+
+m.metric_late:
+  en: Late drops
+  zh-CN: 迟到丢弃
+
+m.metric_e2e:
+  en: End-to-end
+  zh-CN: 端到端延迟
+
+m.metric_no_stream:
+  en: No active stream
+  zh-CN: 尚无活动流
+
+m.signal_live:
+  en: Audio level ribbon, audio flowing
+  zh-CN: 音频电平声纹带，音频正在流动
+
+m.signal_idle:
+  en: Audio level ribbon, quiet
+  zh-CN: 音频电平声纹带，当前静止
+
+m.error_title:
+  en: Operation failed
+  zh-CN: 操作失败
+
+m.error_unavailable:
+  en: Android host channel is unavailable
+  zh-CN: 未检测到 Android 宿主通道
+
+m.error_timeout:
+  en: Android host channel timed out
+  zh-CN: 宿主通道响应超时
+
+m.error_api:
+  en: Android host bridge version mismatch
+  zh-CN: 宿主通道协议版本不匹配
+
+m.error_denied:
+  en: Android host denied this call
+  zh-CN: 宿主拒绝该调用
+
+m.error_host:
+  en: "Host call failed: %{message}"
+  zh-CN: "宿主调用失败：%{message}"
+
+m.error_unknown_command:
+  en: "Host rejected the command: %{message}"
+  zh-CN: "宿主拒绝了该命令：%{message}"
+
+m.settings_title:
+  en: Settings
+  zh-CN: 设置
+
+m.settings_about:
+  en: About
+  zh-CN: 关于
+
+m.version:
+  en: Version
+  zh-CN: 版本
+
+m.bridge_protocol:
+  en: Host bridge
+  zh-CN: 宿主通道协议
+
+m.bridge_protocol_value:
+  en: "v%{api} · shell %{shell}"
+  zh-CN: "v%{api} · 外壳 %{shell}"
+
+m.low_latency_setting:
+  en: Low latency mode (next engine start)
+  zh-CN: 低延迟模式（下次启动引擎生效）
+
+m.low_latency_setting_on:
+  en: "On"
+  zh-CN: "已开启"
+
+m.low_latency_setting_off:
+  en: "Off"
+  zh-CN: "已关闭"
+
+m.shell_title:
+  en: Interface shell
+  zh-CN: 界面外壳
+
+m.shell_hint:
+  en: You are using the NSH interface embedded in the Android host. Switch to the classic Compose UI for diagnostics and full settings; the app recreates on switch. Foreground services and audio keep running.
+  zh-CN: 当前为嵌入 Android 宿主的 NSH 界面。切换到经典 Compose 界面可访问诊断与完整设置，切换时应用会重建；前台服务与音频不受影响。
+
+m.use_legacy:
+  en: Switch to classic UI
+  zh-CN: 切换到经典界面
+
+m.update_title:
+  en: Software update
+  zh-CN: 软件更新
+
+m.update_hint:
+  en: Checks GitHub Releases only when you tap; downloads are verified before handing to the system installer.
+  zh-CN: 只在点击时检查 GitHub Releases 正式版；下载后先验证签名再交给系统安装器。
+
+m.update_check:
+  en: Check for updates
+  zh-CN: 检查更新
+
+m.update_checking:
+  en: Checking…
+  zh-CN: 正在检查…
+
+m.update_up_to_date:
+  en: "Up to date (%{version})"
+  zh-CN: "已是最新版本（%{version}）"
+
+m.update_available:
+  en: "Version %{version} available (current %{current})"
+  zh-CN: "发现新版本 %{version}（当前 %{current}）"
+
+m.update_notes:
+  en: Release notes
+  zh-CN: 更新说明
+
+m.update_download:
+  en: "Download %{version}"
+  zh-CN: "下载 %{version}"
+
+m.update_downloading:
+  en: "Downloading %{percent}%"
+  zh-CN: "正在下载 %{percent}%"
+
+m.update_downloading_unknown:
+  en: Downloading…
+  zh-CN: 正在下载…
+
+m.update_ready:
+  en: "Version %{version} downloaded and ready to install"
+  zh-CN: "已下载 %{version}，可安装"
+
+m.update_install:
+  en: Install update
+  zh-CN: 安装更新
+
+m.update_continue_install:
+  en: Continue install
+  zh-CN: 继续安装
+
+m.update_permission:
+  en: Allow installing unknown apps, then continue the install.
+  zh-CN: 需要允许安装未知应用，完成后继续安装。
+
+m.update_failed:
+  en: "Update failed: %{message}"
+  zh-CN: "更新失败：%{message}"

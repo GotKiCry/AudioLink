@@ -1,4 +1,4 @@
-# AudioLink NSH (M0 prototype + M1 real core)
+# AudioLink NSH (M0 prototype + M1 real core + M2 Android embedded shell)
 
 This directory is the standalone **Native Shell (NSH)** app for the AudioLink
 UI migration. It sits outside the root Cargo workspace so the existing product
@@ -6,6 +6,48 @@ gates, `desktop/`, `android/`, and `core/` stay untouched.
 
 - M0 feasibility report: [`docs/79-nsh-migration-m0.md`](../docs/79-nsh-migration-m0.md)
 - M1 real-core report and Go/No-Go decision: [`docs/80-nsh-migration-m1.md`](../docs/80-nsh-migration-m1.md)
+- M2 Android NshView embedding + host channel report: [`docs/81-nsh-migration-m2.md`](../docs/81-nsh-migration-m2.md)
+
+## M2: Android embedded shell (`AndroidApp.tsx`)
+
+The product Android app (`android/`) embeds NSH as `nsh.aar` + `NshView` and
+loads `android/app/src/main/assets/nsh/bundle.nshc`, built from
+`nsh/AndroidApp.tsx`. The TSX shell does **not** start a second engine: it
+talks to the existing Kotlin `AudioLinkService`, low-latency AudioRecord /
+AudioTrack, MediaProjection capture and update logic through the versioned
+host channel (`nsh/src/host.ts` ↔ `android/app/src/main/kotlin/com/gotkicry/audiolink/shell/NshHostProtocol.kt`):
+
+- `audiolink.v1.state` — full snapshot: service/playback counters, engine
+  identity, peers/telemetry, capture, sender, real LAN discovery, low-latency
+  preference, update state and host notice.
+- `audiolink.v1.command` — `service.start/stop`, `sender.connect/startSend/stopSend`,
+  `capture.select` (off/microphone/systemLoopback), peer disconnect/mute/gain,
+  `settings.setLowLatency`, `update.check/download/install`, `discovery.refresh`,
+  `shell.useLegacy`.
+- Envelopes always carry `api: 1`; errors/timeouts/version mismatch surface as
+  explicit UI error states (`nsh/src/host.ts`, `AndroidApp.tsx`).
+- `nsh.json` grants only `host: ["audiolink.*"]` (plus `windows: true` so the
+  M1 desktop `App.tsx` still opens a `Window`).
+
+Build/refresh the embedded bundle from the repository root:
+
+```powershell
+pwsh nsh/tools/build-android-bundle.ps1            # nsh check AndroidApp.tsx + build into android/app/src/main/assets/nsh
+pwsh nsh/tools/build-android-bundle.ps1 -CheckOnly # type-check only
+pwsh nsh/tools/nsh.ps1 check                       # desktop App.tsx + Rust bridge check
+pwsh nsh/tools/nsh.ps1 test                        # App.test.tsx + AndroidApp.test.tsx + Rust unit tests
+```
+
+The bundled assets are committed so the Android Gradle build does not require
+the NSH CLI; re-run the script after changing `AndroidApp.tsx`, `src/host.ts`
+or `locales/app.yml` and commit the regenerated `assets/nsh/*` files.
+
+The M2 feature flag lives in Android: `BuildConfig.NSH_SHELL_DEFAULT`
+(default `true`; override with `-PnshShellDefault=false`) and the persisted
+`ShellPreference` switch between the NSH shell and the classic Compose UI
+(both directions available in their settings pages). See `docs/81` for the
+AAR provenance (official v0.10.0 `nsh-embed-android.zip`, SHA-256 recorded in
+`android/app/libs/README.md`), real-device evidence and the unverified list.
 
 ## What is real
 
@@ -108,9 +150,12 @@ $env:AUDIOLINK_NSH_DATA_DIR = "<repo>\target\evidence\nsh-m1\selftest-data"
 
 ```text
 nsh/
-  App.tsx                    main TSX console (real-core broadcast + receive screens)
+  App.tsx                    desktop TSX console (real-core broadcast + receive screens, M1)
   App.test.tsx               headless tests (desktop + compact phone) + Rust unit tests
-  nsh.json                   NSH app metadata, window + Android settings
+  AndroidApp.tsx             M2 embedded Android TSX shell (NshView + host channel, real Service state)
+  AndroidApp.test.tsx        headless host-mock tests for AndroidApp.tsx
+  src/host.ts                typed Android host bridge client (protocol v1)
+  nsh.json                   NSH app metadata, window + Android settings, capabilities (host/windows)
   theme.json                 color/radius/font tokens (light + dark)
   locales/app.yml            zh-CN + en translations (rust-i18n format)
   src/design.ts              semantic type scale (macOS / iOS HIG sizes)
@@ -122,6 +167,7 @@ nsh/
     src/service.rs           background engine service, commands, discovery, loopback
     src/lib.rs               Bridge/Core module exports
   tools/nsh.ps1              wrapper that works around repo Cargo config
+  tools/build-android-bundle.ps1  build AndroidApp.tsx into android/app/src/main/assets/nsh
   tools/contrast.mjs         WCAG contrast computation for theme tokens
 ```
 

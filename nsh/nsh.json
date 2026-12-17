@@ -7,6 +7,10 @@
   "theme": "theme.json",
   "appearance": "system",
   "singleInstance": true,
+  "capabilities": {
+    "host": ["audiolink.*"],
+    "windows": true
+  },
   "dependencies": {
     "audiolink-nsh-bridge": {
       "path": "ext/audiolink-nsh-bridge"
