@@ -161,6 +161,8 @@ APK 体积说明：debug arm64 包内 `lib/arm64-v8a/libnsh.so` 为 53,707,160 B
 
 > 2026-12-17 M4 更正（`docs/83-nsh-migration-m4.md` §5.1）：实测 APK 内 `libnsh.so` 的 `llvm-nm` 无符号，且大小从 AAR 内带符号版本 84,141,400 B 降为 53,707,160 B，说明 AGP 打包时实际已剥离 `libnsh.so` 符号/调试信息（并非“未剥离”）。另外 M4 已完成 release/R8 对照构建：arm64 release APK 61,018,701 B，其中 `libnsh.so` 仍占 88.0%；release 是否需 ABI 裁剪/精简仍属 M5 候选。
 
+> 2026-12-17 M5 状态更新（`docs/84-nsh-migration-m5.md`）：M4 结论保持——Android 继续使用 `nsh.aar` + `NshView` + 现有 UniFFI/JNA 边界，不采用 nshm 直连（有触发条件再评估）；`libnsh.so` 剥离更正见上（AAR 内带符号 84.1 MB → APK 内 53.7 MB）。M5 已完成文档/设计收口、NSH 许可合规（`docs/compliance/nsh-aar-components.md` 等）与 updater 旧备份清理修复；代码签名证书、生产更新公钥/feed、8h soak 等外部条件项仍为 owner 待办（见 `docs/84`）。
+
 ## 9. 未验、已知问题与风险
 
 - **PC→手机真实播放未验**：AudioTrack 低延迟初始化与计数器已验证，但未用可控 PC 发送端完成入站 PCM 播放与听感/端到端延迟测量；建议 M3 用 NSH Windows 壳或 `audiolink-tools` 构造自动化发送端。

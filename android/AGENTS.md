@@ -1,6 +1,8 @@
 # AGENTS.md — android(Android 端)
 
-Compose UI + 前台服务承载收发,Rust 内核经 UniFFI(JNA)接入。单模块 `:app`,包名 `com.gotkicry.audiolink`。仓库级约定见根 `AGENTS.md`。
+> **状态（2026-12-17，NSH 迁移 M5）：Android 宿主保留，旧 Compose UI 为 legacy / 回退界面（不再新增功能）。** 当前 UI 是 `nsh/AndroidApp.tsx` 经 `nsh.aar` + `NshView` 嵌入（默认开启）；Kotlin `AudioLinkService`/四类 FGS/低延迟音频/MediaProjection/UniFFI/自更新是产品核心，M4 结论保持 UniFFI/JNA（`docs/83`），**不得删除**。旧 Compose UI 用于 `ShellPreference` 回退与双向切换，M5 未物理删除（避免破坏现有 `android/` 构建/测试与用户回退入口）；详见 `docs/84-nsh-migration-m5.md`。
+
+Kotlin 宿主 + 前台服务承载收发,Rust 内核经 UniFFI(JNA)接入；默认 UI 为 NSH 嵌入（`nsh.aar` + `NshView`）。单模块 `:app`,包名 `com.gotkicry.audiolink`。仓库级约定见根 `AGENTS.md`。
 
 ## 布局地图
 

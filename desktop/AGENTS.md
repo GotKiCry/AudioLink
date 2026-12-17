@@ -1,4 +1,6 @@
-# AGENTS.md — desktop(Tauri 桌面端)
+# AGENTS.md — desktop(旧 Tauri 桌面端 · legacy / 归档)
+
+> **状态（2026-12-17，NSH 迁移 M5）：legacy / 过渡态，不再新增功能。** 当前 Windows 外壳是 `nsh/`（NSH 0.10.0 + Apple 风格基线，见 `nsh/README.md`、`docs/84-nsh-migration-m5.md`）。本目录保留为旧 Tauri 用户回退包、旧数据兼容与历史参考；不要在此新增功能或改动其数据目录/更新链路（除非修安全/构建阻塞）。物理删除未在 M5 执行：它仍是根 Cargo workspace 成员与 `.github/workflows/release.yml` 的发布目标，删除需同步改根 Cargo、release workflow 与文档，属后续独立决策。
 
 Tauri 2 桌面外壳(仅 Windows x64)。只做**编排 + UI 适配**,音频/网络在 `audiolink-engine`。仓库级约定见根 `AGENTS.md`。
 

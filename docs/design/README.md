@@ -1,25 +1,26 @@
 # AudioLink 设计规范与样张
 
-这个目录装的是**设计语言的规范调研**与**可运行样张**。
+这个目录装的是**设计语言的规范调研**与**可运行样张**。目录内容保留，不再删除。
 
-**生效的只有一套：Microsoft Fluent 2（Windows 11 口径）。** macOS HIG 与其实验样张已归档、不进入产品 —— 用户检验过两版样张后的裁定是「没区别，只要 fluent」（决策记录见项目根 `DESIGN.md` §已决）。
-产品代码在 `desktop/`（Tauri + React + Tailwind v4）与 `android/`（Compose），本目录只放设计依据与预览。
+> **当前生效基线（2026-12-17 起，NSH 迁移 M5 收口）**：界面设计方向为 **NSH（Native Shell）+ `apple-design-skill` 的 Apple 风格基线**。当前契约与 token 见根 [`DESIGN.md`](../../DESIGN.md) 顶部「当前设计基线」、[`docs/79-nsh-migration-m0.md`](../79-nsh-migration-m0.md) §6、机读 token [`nsh/theme.json`](../../nsh/theme.json) 与字号 [`nsh/src/design.ts`](../../nsh/src/design.ts)；落地在 `nsh/App.tsx` 与 `nsh/AndroidApp.tsx`。
+>
+> **历史归档**：本目录中的 Microsoft Fluent 2（Windows 11 口径）与 Apple macOS HIG 规范调研稿、预览样张均为历史资料，**不再声称是当前唯一生效语言**。旧 `desktop/`（Tauri + Fluent 2）与 Android 旧 Compose UI 仅作为 legacy/回退界面保留，不再新增功能。旧文档本身原样保留，供追溯旧决策与旧样张。
 
 ## 目录内容
 
 | 文件 | 是什么 | 依据 |
 |---|---|---|
-| `fluent-2.md` | **Microsoft Fluent 2 / Windows 11** 规范要素（78 KB） | 43 项微软官方来源：fluent2.microsoft.design 9 页 + learn.microsoft.com 11 页 + WinUI 3 主题资源源码 8 个 + Fluent UI tokens 源码 15 个 |
-| `macos-hig.md` | **Apple macOS** 规范要素（58 KB）——**已归档，不生效** | 30 项 Apple 官方来源：23 个 HIG 页面（走官方 JSON 数据端点取的原文）+ 2 个 Technology Overviews + 2 个 AppKit API 参考 + 72 张官方色板 PNG（颜色为像素取样，非二手转抄） |
-| `preview/fluent.html` | Fluent 语言的**单文件样张** | 对照 `fluent-2.md` 逐条落位 |
+| `fluent-2.md` | **Microsoft Fluent 2 / Windows 11** 规范要素（78 KB）——**已归档，历史资料** | 43 项微软官方来源：fluent2.microsoft.design 9 页 + learn.microsoft.com 11 页 + WinUI 3 主题资源源码 8 个 + Fluent UI tokens 源码 15 个 |
+| `macos-hig.md` | **Apple macOS** 规范要素（58 KB）——**已归档，历史资料**（当前 NSH 壳采用 `apple-design-skill` 的 Apple HIG 基线，见 `docs/79` §6，不直接以本文为依据） | 30 项 Apple 官方来源：23 个 HIG 页面（走官方 JSON 数据端点取的原文）+ 2 个 Technology Overviews + 2 个 AppKit API 参考 + 72 张官方色板 PNG（颜色为像素取样，非二手转抄） |
+| `preview/fluent.html` | Fluent 语言的**单文件样张**——**已归档，历史资料** | 对照 `fluent-2.md` 逐条落位 |
 | `archive/macos-preview.html` | macOS 语言的**单文件样张**——**已归档，不生效** | 对照 `macos-hig.md` 逐条落位 |
 | `.raw/` | 规范调研的原始抓取物、官方 JSON、色板 PNG | 供复核，勿删 |
 
-两份规范都带**「给 Tauri/React 的落地映射」**一节（CSS 变量命名、Tailwind v4 `@theme` 约定、组件工具类清单、自检清单）——实现时直接照那一节抄。
+两份旧规范都带**「给 Tauri/React 的落地映射」**一节（CSS 变量命名、Tailwind v4 `@theme` 约定、组件工具类清单、自检清单）——仅对应已归档的旧 Tauri/Compose 外观；NSH 当前实现请读 `nsh/theme.json`、`nsh/App.tsx` 与 `docs/79` §6。
 
-## 怎么打开样张
+## 怎么打开旧样张（历史资料）
 
-直接双击 `preview/*.html` 即可（单文件、零外部依赖、自带深浅主题开关）。
+直接双击 `preview/*.html` 或 `archive/macos-preview.html` 即可（单文件、零外部依赖、自带深浅主题开关）。这些样张不代表当前 NSH 产品外观。
 
 或者起本地预览服务（浏览器不允许直接开 `file://` 时用）：
 
@@ -80,9 +81,6 @@ React 落地对应：**一律 `createPortal` 挂 `body`**，不允许就地渲�
 
 ## 当前状态
 
-- 规范：已完成，含实现映射与自检清单。
-- 样张：Fluent 版已完成（深/浅都验过渲染，含背景自定义与 Acrylic 浮层）；macOS 版移入 `archive/` 冻结。
-- **设计系统已固化**：项目根 `DESIGN.md`（YAML 令牌 + 规范各节 + 迁移清单 + 已决/未决）是唯一权威，本目录的规范稿是它的上游依据、样张是它的视觉基准。
-- **已落地**：Android 33 个 M3 颜色角色 + `StatusColors` 已换成 Fluent 值（暖调清零，165 单测全绿，真机深浅截图复核）。
-- **进行中**：Android 形状语言与对比度收口；桌面端 `desktop/src` 的材质、浮层与背景自定义重构（见 `DESIGN.md` §Migration & Gaps）。
-- **待定**：壁纸饱和度（Fluent 浅色偏甜，是否收敛一档）、`page-title` 最终档位（Title 28 vs Subtitle 20）、桌面端窗口底是否接真 Mica（`window-vibrancy` / `DwmSetWindowAttribute`）。
+- **当前生效**：NSH + `apple-design-skill` Apple 风格基线（`docs/79` §6、`nsh/theme.json`、`nsh/src/design.ts`、`nsh/App.tsx`、`nsh/AndroidApp.tsx`；根 `DESIGN.md` 顶部「当前设计基线」为契约摘要）。
+- **历史归档**：本目录 `fluent-2.md`、`macos-hig.md`、`preview/fluent.html`、`archive/macos-preview.html` 与 `.raw/` 规范调研稿全部保留但已归档；旧 `desktop/`（Tauri + Fluent 2）与旧 Android Compose UI 是 legacy/回退界面，不再新增功能。M5 收口与未验项见 [`docs/84-nsh-migration-m5.md`](../84-nsh-migration-m5.md)。
+- **旧决策记录（历史）**：2026-09 阶段曾以 Fluent 2 为唯一桌面语言（Android 以 Material 3 结构承载同一套令牌），对应旧 `DESIGN.md` 历史归档原文与 `desktop/src/index.css`；2026-12-17 owner 决定改用 NSH + Apple 风格并迁移 M0–M5（`docs/79`–`docs/84`）。

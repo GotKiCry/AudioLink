@@ -18,12 +18,13 @@
 | `core/crates/audiolink-engine` | 编排层:引擎/会话/同步组/遥测/事件总线 |
 | `core/crates/audiolink-ffi` | UniFFI 导出供 Android(`bindgen` feature = 绑定生成器) |
 | `core/crates/audiolink-tools` | 开发 bins:`alp2-dump`、`latency-probe`、`self-loop`、`soak-runner` |
-| `desktop/` | Tauri 2 + React 桌面端 → 见 `desktop/AGENTS.md` |
-| `android/` | Compose + UniFFI 移动端 → 见 `android/AGENTS.md` |
+| `nsh/` | **当前跨平台外壳**：Native Shell（NSH 0.10.0）工程（独立 Cargo workspace + 1.99.1 工具链，不在根 members 内）：`App.tsx`/`src/`/`theme.json`/`locales/`、`ext/audiolink-nsh-bridge`（Rust nshm 桥接真实 core）、`AndroidApp.tsx` + `android/app/src/main/assets/nsh`（Android 嵌入 bundle）、`tools/`（`nsh.ps1`/`package-windows.ps1`/`build-android-bundle.ps1`）；Apple 风格设计基线见 `docs/79` §6 与 `nsh/theme.json` |
+| `desktop/` | **legacy / 过渡态**（旧 Tauri 2 + React 桌面壳，Fluent 2 外观，保留为回退与历史数据；不再新增功能）→ 见 `desktop/AGENTS.md` |
+| `android/` | **Android 宿主 + NSH 嵌入**（Kotlin Service/音频/UniFFI/自更新 + `NshView`；旧 Compose UI 仅作 legacy/回退界面，不再新增功能）→ 见 `android/AGENTS.md` |
 | `tools/` | PowerShell 运维脚本(gradlew 包装、版本校验、打包、许可审计)→ 脚本清单见 `tools/AGENTS.md` |
 | `docs/` | 契约文档体系,`00-overview.md` 是文档地图 → 写作约定见 `docs/AGENTS.md` |
 
-依赖方向单向:`types → proto → audio/net/discovery/identity → engine → ffi → {desktop, android}`;`audio`/`net` 互不依赖。
+依赖方向单向:`types → proto → audio/net/discovery/identity → engine → ffi → {desktop, android}`;`audio`/`net` 互不依赖。`nsh/ext/audiolink-nsh-bridge` 以 path 依赖 `core/crates/*`（不改根 workspace/Cargo.lock）；`nsh/` 外部壳当前替代 `desktop/` 发布，Android 保留 `android/` Kotlin 宿主 + `nsh.aar` 嵌入 NSH UI（M4 结论保持 UniFFI/JNA，见 `docs/83`、`docs/84`）。
 
 ## 动手前
 
@@ -43,6 +44,14 @@ cd desktop; pnpm build
 
 别名(`.cargo/config.toml`):`cargo xt` = nextest,`cargo lint` = clippy。发布前加跑 `pwsh tools/check-version.ps1`。
 
+NSH 外壳改动额外跑（在仓库根经 wrapper，从仓库外 `%TEMP%` 调 NSH）：
+
+```powershell
+pwsh nsh/tools/nsh.ps1 check
+pwsh nsh/tools/nsh.ps1 test
+pwsh nsh/tools/package-windows.ps1   # 改 Windows 打包/安装器/更新器时；记录耗时与产物
+```
+
 ## 红线(违反即返工)
 
 - 不引需要 CMake/NASM/Perl 的依赖;rustls 强制 ring 后端(不开默认 features、不开 `quinn/rustls-aws-lc-rs`)。
@@ -56,4 +65,5 @@ cd desktop; pnpm build
 - Gradle 一律走 `pwsh tools/gradlew.ps1 <task>`(自动处理 JDK/ANDROID_HOME);JDK 路径禁写进 `android/gradle.properties`。
 - 设 `GRADLE_USER_HOME=C:\_Project\AudioLink\.gradle-home` 隔离全局凭证。
 - cargo 产物在根 `target/`;Android .so 输出到 `android/app/src/main/jniLibs/`(`target-android/` 是遗留)。
-- CI 只有 `.github/workflows/release.yml`;README/docs/CONTRIBUTING 中其他工作流描述(如 core-light、ci.yml)已过时。
+- NSH 0.10.0 在 `%LOCALAPPDATA%\nsh`（`nsh/tools/nsh.ps1` 自动定位）；`nsh/rust-toolchain.toml` 固定 1.99.1，根工具链 1.96.1 不动；`nsh/ext/audiolink-nsh-bridge` 独立 `Cargo.lock` 固定 `rcgen = "=0.14.10"`。
+- CI 只有 `.github/workflows/release.yml`;README/docs/CONTRIBUTING 中其他工作流描述(如 core-light、ci.yml)已过时（NSH check/test 的 CI 建议见 `docs/84`）。
