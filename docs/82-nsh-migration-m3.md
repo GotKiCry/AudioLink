@@ -14,7 +14,7 @@
   - **数据目录兼容**：NSH 使用独立目录 `%APPDATA%\com.gotkicry.audiolink.nsh`；只读旧 Tauri `%APPDATA%\com.gotkicry.audiolink`（`settings.json` 的 `lowLatency` 在 NSH 尚无自身设置时作为默认继承、不写回；旧 `identity\{cert.pem,key.pem}` 仅在用户显式确认后校验并复制到 NSH，已有 NSH 身份先备份为 `identity.bak-*`；旧 `trust.json` 仅在目标不存在时复制）。旧目录所有文件测试前后 SHA-256 与 mtime 不变。
   - **更新机制**：选择官方 `nsh/updater`（Ed25519 签名 manifest + SHA-256/大小校验 + 替换自身并重启）而非自研；`nsh.json` 配置 `updater: { source: "runtime", allowHttp: true, publicKey: <开发测试公钥> }`，更新源 URL 由 `Core.updateFeedUrl()` 返回（`AUDIOLINK_NSH_UPDATE_URL` 覆盖用于本地验证，否则默认生产占位地址）。设置页完整实现检查/下载/校验/安装并重启，错误真实显示（不做假按钮/假进度）。
   - **安装器**：本机通过 winget 安装 Inno Setup 6（`JRSoftware.InnoSetup` 6.7.3，用户级 `%LOCALAPPDATA%\Programs\Inno Setup 6`）；`nsh package --target windows` 实际生成 `AudioLink NSH-setup.exe`；验证静默安装、开始菜单快捷方式、卸载项、安装后启动真实 core、自启项清理、卸载/重装与旧 Tauri 共存。**可执行文件与安装器未做代码签名**（无 Windows 代码签名证书），如实记录为发布待办。
-  - **设计/无障碍**：保留 docs/79 §6 Apple 基线；设置页沿用同一 token/字号/单一强调色/无玻璃阴影；浅色+深色、中英切换、键盘焦点环、UI Automation 树、`reduceMotion` 下 Signal Ribbon 静止、系统字体缩放截图与数据见 §7。
+  - **设计/无障碍**：保留 docs/79 §6 Apple 基线；设置页沿用同一 token/字号/单一强调色/无玻璃阴影；已捕获深浅色主屏 + 中英设置页真实截图与只读 UI Automation 树（§5）；受 owner 禁鼠标/键盘与后续禁止改动系统设置的约束，真实键盘 Tab 焦点环走查、`reduceMotion`/字体缩放的像素级截图列为未验（代码/属性核对见 §5、§6）。
 - **已实测与未验严格区分**：本地更新正例（安装 0.1.0 → 检查到 0.1.1 → 下载校验 → 安装重启为 0.1.1）与反例（篡改清单/错误签名/篡改归档被拒）见 §4；**真实 GitHub Release 发布链路未验**（需要 owner 的生产签名密钥与发布资产），生产密钥/发布流程待办见 §4.5。
 - **未验/限制**：Windows 代码签名与 SmartScreen 信誉；真实 GitHub Release 端到端；多显示器物理环境热插拔（仅有模拟显示器集合的纯函数测试）；Narrator 语音实测（有 UIA 树审计，NSH 文档已知 alert/toast 不暴露）；8h 长跑与安装包在干净机器/非中文系统上的表现；签名后的自更新升级包；Android/旧 Tauri 未在 M3 改动。
 
