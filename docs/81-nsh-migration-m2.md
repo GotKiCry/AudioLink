@@ -159,6 +159,8 @@ MainActivity（ComponentActivity）
 
 APK 体积说明：debug arm64 包内 `lib/arm64-v8a/libnsh.so` 为 53,707,160 B（官方 AAR 自带含符号的 `libnsh.so`，AGP `stripDebugDebugSymbols` 只提示无法 strip `libjnidispatch.so`，未剥离 `libnsh.so`；release 是否更小以及是否需要裁剪 ABI/符号未验）。这显著增大 debug 包，不阻塞 M2 功能验证，列入 §9。
 
+> 2026-12-17 M4 更正（`docs/83-nsh-migration-m4.md` §5.1）：实测 APK 内 `libnsh.so` 的 `llvm-nm` 无符号，且大小从 AAR 内带符号版本 84,141,400 B 降为 53,707,160 B，说明 AGP 打包时实际已剥离 `libnsh.so` 符号/调试信息（并非“未剥离”）。另外 M4 已完成 release/R8 对照构建：arm64 release APK 61,018,701 B，其中 `libnsh.so` 仍占 88.0%；release 是否需 ABI 裁剪/精简仍属 M5 候选。
+
 ## 9. 未验、已知问题与风险
 
 - **PC→手机真实播放未验**：AudioTrack 低延迟初始化与计数器已验证，但未用可控 PC 发送端完成入站 PCM 播放与听感/端到端延迟测量；建议 M3 用 NSH Windows 壳或 `audiolink-tools` 构造自动化发送端。

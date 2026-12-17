@@ -1,4 +1,4 @@
-# AudioLink NSH (M0 prototype + M1 real core + M2 Android embedded shell + M3 Windows productization)
+# AudioLink NSH (M0 prototype + M1 real core + M2 Android embedded shell + M3 Windows productization + M4 Android engine evaluation)
 
 This directory is the standalone **Native Shell (NSH)** app for the AudioLink
 UI migration. It sits outside the root Cargo workspace so the existing product
@@ -8,6 +8,29 @@ gates, `desktop/`, `android/`, and `core/` stay untouched.
 - M1 real-core report and Go/No-Go decision: [`docs/80-nsh-migration-m1.md`](../docs/80-nsh-migration-m1.md)
 - M2 Android NshView embedding + host channel report: [`docs/81-nsh-migration-m2.md`](../docs/81-nsh-migration-m2.md)
 - M3 Windows productization report (tray/update/installer/a11y): [`docs/82-nsh-migration-m3.md`](../docs/82-nsh-migration-m3.md)
+- M4 Android engine in-process evaluation report (keep UniFFI/JNA): [`docs/83-nsh-migration-m4.md`](../docs/83-nsh-migration-m4.md)
+
+## M4: Android engine in-process evaluation (no production path switch)
+
+M4 evaluated moving the Android `audiolink-engine` boundary from the existing
+UniFFI/JNA bridge to an NSH nshm-linked custom `nsh.aar` or a hybrid JNI cdylib.
+It is an evidence-based assessment only: **no Android/JS production path was
+changed**. Key conclusions (details, numbers and raw evidence in
+`docs/83-nsh-migration-m4.md`):
+
+- Official NSH 0.10.0 `nsh.aar` + `NshView` runs TSX bundles/signed packages;
+  its stock `libnsh.so` exports no `Native.runRust`/`nsh_app_*` symbols, so the
+  embedded AAR cannot load an app's own Rust nshm without a custom NSH build.
+- Android audio I/O stays in Kotlin, so an nshm link would still need JNI PCM
+  callbacks; it would only remove the low-frequency UniFFI/JNA control calls.
+- Existing debug arm64 APK: 73,006,975 B (`libnsh.so` 53,707,160 B); release
+  arm64 APK: 61,018,701 B (native libs 59,062,680 B). The aarch64 nshm probe
+  linking the real core is 4,103,504 B (cold build 137,083 ms); JNA host proxy
+  shows ~0.31 µs scalar calls and ~36.4 µs per native-thread callback (JNA
+  attach/detach per callback), about 0.37% of a 10 ms frame on host.
+- Recommendation: keep UniFFI/JNA; revisit only if NSH ships embedded Rust
+  module support or on-device profiling proves FFI callback cost matters, in
+  which case a local JNI hot-path optimization is preferable to a custom AAR.
 
 ## M3: Windows shell productization
 
