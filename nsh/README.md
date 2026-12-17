@@ -1,4 +1,4 @@
-# AudioLink NSH (M0 prototype + M1 real core + M2 Android embedded shell)
+# AudioLink NSH (M0 prototype + M1 real core + M2 Android embedded shell + M3 Windows productization)
 
 This directory is the standalone **Native Shell (NSH)** app for the AudioLink
 UI migration. It sits outside the root Cargo workspace so the existing product
@@ -7,6 +7,83 @@ gates, `desktop/`, `android/`, and `core/` stay untouched.
 - M0 feasibility report: [`docs/79-nsh-migration-m0.md`](../docs/79-nsh-migration-m0.md)
 - M1 real-core report and Go/No-Go decision: [`docs/80-nsh-migration-m1.md`](../docs/80-nsh-migration-m1.md)
 - M2 Android NshView embedding + host channel report: [`docs/81-nsh-migration-m2.md`](../docs/81-nsh-migration-m2.md)
+- M3 Windows productization report (tray/update/installer/a11y): [`docs/82-nsh-migration-m3.md`](../docs/82-nsh-migration-m3.md)
+
+## M3: Windows shell productization
+
+The desktop entry (`App.tsx`) now has the Windows shell features needed for an
+installed product, while keeping the independent app id/display name
+`AudioLink NSH` / `com.gotkicry.audiolink.nsh` so the classic Tauri app
+(`com.gotkicry.audiolink`) and its data are never overwritten:
+
+- **Tray / background / single instance**: `Tray.set` icon, tooltip and menu
+  (`Show main window`, `Start/Pause broadcast`, live status, `Quit`); closing
+  the window hides it to the tray while the engine/audio keeps running;
+  `singleInstance` + `Application.on("secondInstance")` brings the existing
+  window forward and logs the second launch arguments.
+- **Explicit shutdown**: tray quit, `Application.on("quit")` and update install
+  call `Core.shutdown(graceMs)` (stops loopback, sends stop/disconnect,
+  drops discovery, awaits `Engine::shutdown()`); duration is returned, written
+  to `core.log` and exposed as `snapshot.shutdownMs`.
+- **Launch at login**: Settings toggle calls `Application.setLaunchAtLogin`
+  only when the user changes it (HKCU Run value `com.gotkicry.audiolink.nsh`,
+  off by default, removed by the Inno uninstaller; never written at startup).
+- **Window state**: `Window.state().placement` is persisted in NSH `Storage`
+  (`src/windowState.ts`, key `audiolink.nsh.window.main.v1`) and fitted to the
+  current displays on launch (out-of-bounds/offscreen fallback to the primary
+  display, oversized clamp, maximized mode preserved).
+- **Logs**: `nsh.json` sets `dataDir` and `logDir` to
+  `%APPDATA%\com.gotkicry.audiolink.nsh` and its `logs` folder. The bridge
+  writes `core.log` (1 MiB, 3 backups) there; the NSH runner opens `app.log`
+  in the same folder on its first logged line (warnings/errors/app console),
+  so a clean run can contain only `core.log`. Settings has real `Open log
+  folder` and `Export logs` actions (export writes a combined text bundle to
+  `Documents\AudioLink NSH Logs` by default; `AUDIOLINK_NSH_EXPORT_DIR`
+  overrides).
+- **Legacy data compatibility**: NSH keeps its own data directory. It reads
+  the classic Tauri `%APPDATA%\com.gotkicry.audiolink\settings.json` read-only
+  to seed `lowLatency` while NSH has no settings file yet; importing the old
+  identity (`identity\cert.pem` + `key.pem`) is an explicit, validated
+  Settings action that backs up an existing NSH identity as `identity.bak-*`
+  and never writes to the classic directory. ALP/2 and ports 58290/58280 stay
+  unchanged (port fallback notice remains when the classic app is running).
+- **Updates**: official `nsh/updater` (Ed25519 signed manifest + SHA-256/size
+  verification + in-place replace and restart). `nsh.json` uses
+  `updater.source = "runtime"` with a **development test public key**; the
+  feed URL comes from `Core.updateFeedUrl()` (`AUDIOLINK_NSH_UPDATE_URL` env
+  override for local verification, otherwise a production placeholder URL
+  pending owner configuration). Settings exposes check/download-install with
+  real progress, notes and error states. No private key is committed; the
+  test key lives only under gitignored `target/evidence/nsh-m3/keys/`.
+- **Installer**: `pwsh nsh/tools/package-windows.ps1` wraps
+  `nsh package --target windows`, adds a per-user Inno Setup 6 install to
+  `PATH` when `ISCC.exe` is not found, and produces
+  `.nsh\out\AudioLink NSH-setup.exe` in addition to the unpacked directory,
+  `.zip`, `.iss` and update archive. The NSH installer is unsigned (no code
+  signing certificate on the build machine).
+- **Settings screen** (`设置`): tray behaviour, launch at login, low latency
+  (next engine start), language (`Follow system` / `简体中文` / `English`),
+  data directories and legacy compatibility, log actions, software update.
+
+New optional environment variables (evidence/isolated runs):
+
+| Variable | Purpose |
+|---|---|
+| `AUDIOLINK_NSH_LOG_DIR` | Override the configured log directory (otherwise `nsh.json` `logDir` / `<data dir>/logs`). |
+| `AUDIOLINK_NSH_LEGACY_DIR` | Override the read-only classic Tauri data directory for tests (default `%APPDATA%\com.gotkicry.audiolink`). |
+| `AUDIOLINK_NSH_EXPORT_DIR` | Override the log export directory (default `%USERPROFILE%\Documents\AudioLink NSH Logs`). |
+| `AUDIOLINK_NSH_UPDATE_URL` | Override the update manifest URL (local HTTP/HTTPS feed verification). |
+| `AUDIOLINK_NSH_AUTO_QUIT_MS` | Non-interactive evidence hook: call the normal explicit quit path after N ms. |
+| `AUDIOLINK_NSH_QUIT_AFTER_SELFTEST` | Quit via the normal explicit path after `AUDIOLINK_NSH_SELFTEST` loopback stops. |
+| `AUDIOLINK_NSH_UPDATE_AUTOTEST` | `check` or `install`: run the same `nsh/updater` path as the Settings buttons at startup and log results to `core.log`. |
+| `AUDIOLINK_NSH_AUTOSTART_AUTOTEST` | `read`, `on`, `off`: read/change the launch-at-login entry via `Application.launchAtLogin`/`setLaunchAtLogin`. |
+| `AUDIOLINK_NSH_LOCALE` | Startup locale override (`en`, `zh-CN`, `system`) via the same `chooseLocale` path as Settings. |
+| `AUDIOLINK_NSH_OPEN_SETTINGS` | Start on the Settings view (for non-interactive screenshots/UIA dumps). |
+
+These hooks are for non-interactive evidence collection (especially under the
+owner's no-mouse/keyboard automation rule); they are all disabled unless the
+environment variable is set and write results through the same code paths as
+the Settings UI.
 
 ## M2: Android embedded shell (`AndroidApp.tsx`)
 
@@ -108,6 +185,7 @@ pwsh nsh/tools/nsh.ps1 check
 pwsh nsh/tools/nsh.ps1 test
 pwsh nsh/tools/nsh.ps1 run --target windows
 pwsh nsh/tools/nsh.ps1 package --target windows
+pwsh nsh/tools/package-windows.ps1            # 同上，并自动把用户级 Inno Setup 6 加入 PATH（产出 -setup.exe）
 ```
 
 The wrapper only changes the working directory to `%TEMP%` before invoking
@@ -155,18 +233,24 @@ nsh/
   AndroidApp.tsx             M2 embedded Android TSX shell (NshView + host channel, real Service state)
   AndroidApp.test.tsx        headless host-mock tests for AndroidApp.tsx
   src/host.ts                typed Android host bridge client (protocol v1)
-  nsh.json                   NSH app metadata, window + Android settings, capabilities (host/windows)
+  nsh.json                   NSH app metadata, window + Android settings, capabilities (host/windows/application/openUrl), dataDir/logDir, updater
+  assets/icon.png|tray.svg   app icon (exe/installer) and 32x32 tray template icon
   theme.json                 color/radius/font tokens (light + dark)
   locales/app.yml            zh-CN + en translations (rust-i18n format)
   src/design.ts              semantic type scale (macOS / iOS HIG sizes)
   src/format.ts              pure formatting of real readings (missing → —)
+  src/windowState.ts         main-window placement parsing + display fitting (M3)
   src/ui/SignalRibbon.tsx    signature canvas element driven by real stream/level
-  ext/audiolink-nsh-bridge/  nshm crate: engine service, typed snapshots, meters
-    src/model.rs             JsObject snapshots exported to TSX
+  ext/audiolink-nsh-bridge/  nshm crate: engine service, typed snapshots, meters, settings, logs
+    src/model.rs             JsObject snapshots exported to TSX (core + settings/logs/shutdown)
     src/meter.rs             atomic capture/playout meters + instrumented wrappers
-    src/service.rs           background engine service, commands, discovery, loopback
-    src/lib.rs               Bridge/Core module exports
+    src/service.rs           background engine service, commands, discovery, loopback, explicit shutdown
+    src/settings.rs          NSH settings, legacy Tauri lowLatency/identity compatibility, update feed URL
+    src/rollog.rs            rolling core.log, log info/export, open log dir
+    src/paths.rs             data/log/legacy/export directory resolution
+    src/lib.rs               Bridge/Core module exports + Ed25519 manifest verification tests
   tools/nsh.ps1              wrapper that works around repo Cargo config
+  tools/package-windows.ps1  Windows package helper (adds per-user Inno Setup 6 to PATH)
   tools/build-android-bundle.ps1  build AndroidApp.tsx into android/app/src/main/assets/nsh
   tools/contrast.mjs         WCAG contrast computation for theme tokens
 ```

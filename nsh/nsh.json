@@ -5,16 +5,29 @@
   "build": 1,
   "entry": "App.tsx",
   "theme": "theme.json",
+  "icon": "assets/icon.png",
   "appearance": "system",
   "singleInstance": true,
+  "dataDir": "${homeDir}/AppData/Roaming/com.gotkicry.audiolink.nsh",
+  "logDir": "${homeDir}/AppData/Roaming/com.gotkicry.audiolink.nsh/logs",
+  "application": {
+    "quitMode": "explicit"
+  },
   "capabilities": {
     "host": ["audiolink.*"],
-    "windows": true
+    "windows": true,
+    "application": true,
+    "openUrl": { "schemes": ["https"] }
   },
   "dependencies": {
     "audiolink-nsh-bridge": {
       "path": "ext/audiolink-nsh-bridge"
     }
+  },
+  "updater": {
+    "source": "runtime",
+    "allowHttp": true,
+    "publicKey": "3ct+ix80PGn6J0hMMMrjxGGW/rGu1WenQs20pbPTnao="
   },
   "window": {
     "title": "AudioLink",

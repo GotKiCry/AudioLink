@@ -29,3 +29,10 @@ serde_json = "1"
 # while audiolink-identity requires P-256. This keeps the NSH build compatible
 # with existing product identities without changing the root workspace.
 rcgen = "=0.14.10"
+
+[dev-dependencies]
+# Used only by unit tests to exercise the same Ed25519 manifest signature
+# verification the packaged shell's `nsh/updater` relies on.
+nsh-updater = "0.10.0"
+ed25519-dalek = { version = "3", default-features = false, features = ["fast"] }
+base64 = "0.22"

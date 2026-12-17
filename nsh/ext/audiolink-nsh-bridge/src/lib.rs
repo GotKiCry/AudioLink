@@ -10,13 +10,17 @@
 #[cfg_attr(not(windows), allow(dead_code))]
 mod meter;
 mod model;
+mod paths;
+mod rollog;
 mod service;
+mod settings;
 
 use nsh_core::prelude::*;
 
 pub use model::{
-    CoreSnapshot, DiscoveredSnapshot, LoopbackSnapshot, MeterSnapshot, MetricsSnapshot,
-    PeerSnapshot,
+    ActionResult, CoreSnapshot, DiscoveredSnapshot, E2eConfig, LegacyImportResult,
+    LogExportResult, LogFileEntry, LogInfo, LoopbackSnapshot, MeterSnapshot, MetricsSnapshot,
+    PeerSnapshot, SettingsSnapshot, ShutdownResult,
 };
 
 /// Values exposed to TSX from the existing AudioLink Rust core.
@@ -88,6 +92,83 @@ impl Core {
     pub fn stop_loopback() {
         service::stop_loopback();
     }
+
+    /// Stops loopback, discovery and the engine, waiting up to `grace_ms` for
+    /// the audio threads to exit. Idempotent; called on tray/application quit.
+    pub fn shutdown(grace_ms: u32) -> ShutdownResult {
+        service::shutdown(grace_ms)
+    }
+
+    /// Settings, data directories and legacy Tauri compatibility snapshot.
+    pub fn settings() -> SettingsSnapshot {
+        settings::settings_snapshot()
+    }
+
+    /// Persists the low-latency preference for the next engine start.
+    pub fn set_low_latency(enabled: bool) -> SettingsSnapshot {
+        let core_dir = paths::core_data_dir();
+        match settings::set_low_latency(&core_dir, enabled) {
+            Ok(()) => {
+                rollog::info(
+                    "settings",
+                    &format!("low latency set to {enabled} (next engine start)"),
+                );
+            }
+            Err(error) => rollog::error("settings", &format!("set low latency failed: {error}")),
+        }
+        settings::settings_snapshot()
+    }
+
+    /// Copies the old Tauri identity into the NSH data directory (user action).
+    pub fn import_legacy_identity() -> LegacyImportResult {
+        let result = settings::import_legacy_identity();
+        if !result.ok {
+            rollog::warn("migration", &result.message);
+        }
+        result
+    }
+
+    /// Log directory and file summary.
+    pub fn logs() -> LogInfo {
+        rollog::log_info()
+    }
+
+    /// Opens the configured log directory in the system file manager.
+    pub fn open_log_dir() -> ActionResult {
+        let result = rollog::open_log_dir();
+        if result.ok {
+            rollog::info("logs", &format!("opened log dir {}", result.message));
+        } else {
+            rollog::warn("logs", &result.message);
+        }
+        result
+    }
+
+    /// Exports the combined diagnostic log bundle and returns its path.
+    pub fn export_logs() -> LogExportResult {
+        rollog::export_logs()
+    }
+
+    /// Update manifest URL (env override for local verification, else the
+    /// packaged production default pending owner configuration).
+    pub fn update_feed_url() -> String {
+        settings::update_feed_url().0
+    }
+
+    /// Records a shell-side event in the rolling bridge log so user actions
+    /// (updates, quit, tray) are auditable in `core.log`.
+    pub fn log_client(message: String) {
+        let trimmed = message.trim();
+        if !trimmed.is_empty() {
+            rollog::info("shell", trimmed);
+        }
+    }
+
+    /// Optional non-interactive evidence hooks from environment variables.
+    /// All fields are false/empty in normal use.
+    pub fn e2e_config() -> E2eConfig {
+        settings::e2e_config()
+    }
 }
 
 /// What the nshm exports to TSX, imported from `audiolink-nsh-bridge`.
@@ -95,4 +176,116 @@ impl Core {
 fn native(registry: &mut Registry) {
     registry.module::<Bridge>();
     registry.module::<Core>();
+}
+
+#[cfg(test)]
+mod updater_signature_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use ed25519_dalek::SigningKey;
+
+    fn test_key() -> (String, String) {
+        // Ephemeral per-test key material; never a release key.
+        let seed = [0x5Au8; 32];
+        let signing = SigningKey::from_bytes(&seed);
+        (
+            B64.encode(seed),
+            B64.encode(signing.verifying_key().to_bytes()),
+        )
+    }
+
+    fn manifest(version: &str) -> Vec<u8> {
+        serde_json::json!({
+            "id": "com.gotkicry.audiolink.nsh",
+            "version": version,
+            "notes": "test release",
+            "platforms": {
+                "windows-x86_64": {
+                    "url": "AudioLink NSH-0.1.1-windows-x86_64.zip",
+                    "sha256": "00",
+                    "size": 1
+                }
+            }
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn feed(public: String) -> nsh_updater::Config {
+        let mut config = nsh_updater::Config::default();
+        config.id = "com.gotkicry.audiolink.nsh".into();
+        config.version = "0.1.0".into();
+        config.url = Some("http://127.0.0.1:8765/latest.json".into());
+        config.public_key = Some(public);
+        config
+    }
+
+    #[test]
+    fn signed_manifest_is_accepted_and_newer_version_offered() {
+        let (secret, public) = test_key();
+        let bytes = manifest("0.1.1");
+        let signature = nsh_updater::sign(&secret, &bytes).unwrap();
+        let available = feed(public)
+            .check(&bytes, Some(signature.as_bytes()), "windows-x86_64")
+            .unwrap()
+            .unwrap();
+        assert_eq!(available.version, "0.1.1");
+        assert_eq!(available.notes.as_deref(), Some("test release"));
+        assert!(available.url.ends_with("AudioLink NSH-0.1.1-windows-x86_64.zip"));
+    }
+
+    #[test]
+    fn same_or_older_version_is_not_offered() {
+        let (secret, public) = test_key();
+        for version in ["0.1.0", "0.0.9"] {
+            let bytes = manifest(version);
+            let signature = nsh_updater::sign(&secret, &bytes).unwrap();
+            let available = feed(public.clone())
+                .check(&bytes, Some(signature.as_bytes()), "windows-x86_64")
+                .unwrap();
+            assert!(available.is_none(), "{version} must not downgrade/offer");
+        }
+    }
+
+    #[test]
+    fn tampered_manifest_is_rejected() {
+        let (secret, public) = test_key();
+        let bytes = manifest("0.1.1");
+        let signature = nsh_updater::sign(&secret, &bytes).unwrap();
+        let tampered = String::from_utf8(bytes)
+            .unwrap()
+            .replace("test release", "evil release")
+            .into_bytes();
+        assert!(
+            feed(public)
+                .check(&tampered, Some(signature.as_bytes()), "windows-x86_64")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn wrong_key_or_missing_signature_is_rejected() {
+        let (secret, public) = test_key();
+        let bytes = manifest("0.1.1");
+        let signature = nsh_updater::sign(&secret, &bytes).unwrap();
+        assert!(
+            feed(public)
+                .check(&bytes, None, "windows-x86_64")
+                .is_err(),
+            "unsigned manifest must be refused when publicKey is set"
+        );
+        let (_, other_public) = {
+            let seed = [0x11u8; 32];
+            let signing = SigningKey::from_bytes(&seed);
+            (B64.encode(seed), B64.encode(signing.verifying_key().to_bytes()))
+        };
+        assert!(
+            feed(other_public)
+                .check(&bytes, Some(signature.as_bytes()), "windows-x86_64")
+                .is_err(),
+            "manifest signed by another key must be refused"
+        );
+    }
 }

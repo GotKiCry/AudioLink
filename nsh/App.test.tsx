@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { Core } from "audiolink-nsh-bridge";
+import { fitPlacement, parseSavedPlacement } from "./src/windowState";
 
 type Snapshot = ReturnType<typeof Core.snapshot>;
 
@@ -69,4 +70,151 @@ test("compact phone layout switches between broadcast and receive with honest em
   await app.press("text:广播");
   await app.waitFor("text:本机回环验证");
   expect(app.texts()).toContain("尚未连接设备");
+});
+
+test("saved window placement is fitted to the current displays", () => {
+  const primary = {
+    id: "primary",
+    name: "Primary",
+    bounds: { origin: { x: 0, y: 0 }, size: { width: 1920, height: 1080 } },
+    visibleBounds: { origin: { x: 0, y: 0 }, size: { width: 1920, height: 1040 } },
+    primary: true,
+    scaleFactor: 1,
+    refreshRate: 60,
+    cutouts: [],
+  };
+  const secondary = {
+    id: "secondary",
+    name: "Secondary",
+    bounds: { origin: { x: 1920, y: 0 }, size: { width: 1280, height: 1024 } },
+    visibleBounds: { origin: { x: 1920, y: 0 }, size: { width: 1280, height: 984 } },
+    primary: false,
+    scaleFactor: 1,
+    refreshRate: 60,
+    cutouts: [],
+  };
+  // A placement fully on the secondary display is kept verbatim.
+  const onSecondary = {
+    mode: "normal" as const,
+    bounds: { origin: { x: 2000, y: 100 }, size: { width: 1000, height: 700 } },
+  };
+  expect(fitPlacement(onSecondary, [primary, secondary])).toEqual(onSecondary);
+  // Maximized state is preserved while fitting.
+  const maximized = {
+    mode: "maximized" as const,
+    bounds: { origin: { x: 2000, y: 100 }, size: { width: 1000, height: 700 } },
+  };
+  expect(fitPlacement(maximized, [primary, secondary])?.mode).toBe("maximized");
+  // A placement on an unplugged monitor falls back to a centered size on the primary.
+  const offscreen = {
+    mode: "normal" as const,
+    bounds: { origin: { x: 5000, y: 300 }, size: { width: 1000, height: 700 } },
+  };
+  const fitted = fitPlacement(offscreen, [primary]);
+  expect(fitted).not.toBeNull();
+  expect(fitted!.bounds.origin.x).toBeGreaterThanOrEqual(0);
+  expect(fitted!.bounds.origin.x + fitted!.bounds.size.width).toBeLessThanOrEqual(1920);
+  expect(fitted!.bounds.origin.y + fitted!.bounds.size.height).toBeLessThanOrEqual(1040);
+  // Oversized windows are clamped to the visible work area.
+  const huge = {
+    mode: "normal" as const,
+    bounds: { origin: { x: 10, y: 10 }, size: { width: 4000, height: 3000 } },
+  };
+  const clamped = fitPlacement(huge, [primary])!;
+  expect(clamped.bounds.size.width).toBeLessThanOrEqual(1920);
+  expect(clamped.bounds.size.height).toBeLessThanOrEqual(1040);
+  // Invalid/legacy storage payloads are ignored instead of throwing.
+  expect(parseSavedPlacement(null)).toBeNull();
+  expect(parseSavedPlacement("not json")).toBeNull();
+  expect(parseSavedPlacement(JSON.stringify({ bounds: { origin: { x: 1, y: 2 } } }))).toBeNull();
+  expect(parseSavedPlacement(JSON.stringify(onSecondary))).toEqual(onSecondary);
+  // No displays (off-desktop) keeps the saved bounds.
+  expect(fitPlacement(onSecondary, [])).toEqual(onSecondary);
+});
+
+test("settings screen shows tray, startup, logs, legacy data and update states", async () => {
+  const app = await open("./App.tsx", {
+    platform: "windows",
+    width: 1100,
+    height: 720,
+    locale: "zh-CN",
+  });
+
+  await waitSnapshot((snapshot) => snapshot.phase === "running");
+  await app.press("text:设置");
+  await app.waitFor("text:关闭到托盘");
+  expect(app.texts()).toContain("开机自启");
+  expect(app.texts()).toContain("低延迟模式（下次启动引擎生效）");
+  expect(app.texts()).toContain("软件更新");
+  expect(app.texts()).toContain("打开日志目录");
+  expect(app.texts()).toContain("导出日志");
+  expect(app.texts()).toContain("数据目录与旧版桌面端共存");
+
+  // In a headless/development run checkForUpdate resolves null: the real
+  // "up to date" state is shown, not a mock version.
+  await app.press("text:检查更新");
+  await app.waitFor("text:已是最新版本（0.1.0）");
+
+  // Language switches the whole shell immediately.
+  await app.press("text:English");
+  await app.waitFor("text:Close to tray");
+  expect(app.texts()).toContain("Software update");
+  await app.press("text:简体中文");
+  await app.waitFor("text:关闭到托盘");
+
+  // Export logs performs a real file write and reports the path/size.
+  await app.press("text:导出日志");
+  const exportStarted = Date.now();
+  while (Date.now() - exportStarted < 3000) {
+    if (app.texts().some((text) => text.includes("audiolink-nsh-logs-"))) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  expect(app.texts().some((text) => text.includes("audiolink-nsh-logs-"))).toBe(true);
+});
+
+test("settings launch-at-login switch reports the platform error honestly in development", async () => {
+  const app = await open("./App.tsx", {
+    platform: "windows",
+    width: 1100,
+    height: 720,
+    locale: "zh-CN",
+  });
+
+  await waitSnapshot((snapshot) => snapshot.phase === "running");
+  await app.press("text:设置");
+  await app.waitFor("text:关闭到托盘");
+  await app.press("text:开机自启");
+  const started = Date.now();
+  let texts: string[] = [];
+  while (Date.now() - started < 3000) {
+    texts = app.texts();
+    if (texts.some((text) => text.includes("启动项设置失败"))) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  expect(texts.some((text) => text.includes("启动项设置失败"))).toBe(true);
+});
+
+test("settings copies the classic identity only after confirmation", async () => {
+  const app = await open("./App.tsx", {
+    platform: "windows",
+    width: 1100,
+    height: 720,
+    locale: "zh-CN",
+  });
+
+  await waitSnapshot((snapshot) => snapshot.phase === "running");
+  await app.press("text:设置");
+  await app.waitFor("text:关闭到托盘");
+  await app.press("text:导入旧版身份到 NSH");
+  await app.waitFor("text:确认导入");
+  await app.press("text:确认导入");
+  const started = Date.now();
+  let texts: string[] = [];
+  while (Date.now() - started < 3000) {
+    texts = app.texts();
+    if (texts.some((text) => text.includes("已导入身份 88a402e625794a6f"))) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  expect(texts.some((text) => text.includes("已导入身份 88a402e625794a6f"))).toBe(true);
+  expect(texts.some((text) => text.includes("NSH 身份：88a402e625794a6f"))).toBe(true);
 });

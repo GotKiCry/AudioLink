@@ -11,6 +11,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -24,7 +26,10 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use crate::meter::{AudioMeter, InstrumentedCapture, InstrumentedPlayout};
 use crate::model::{
     CoreSnapshot, DiscoveredSnapshot, LoopbackSnapshot, MetricsSnapshot, PeerSnapshot,
+    ShutdownResult,
 };
+use crate::rollog;
+use crate::settings;
 
 /// Shared device description written when a WASAPI endpoint is actually opened.
 type SharedText = Arc<Mutex<String>>;
@@ -44,6 +49,8 @@ enum Command {
     StartLoopback,
     /// Stop the built-in real loopback peer.
     StopLoopback,
+    /// Stop loopback/discovery/engine and end the service thread.
+    Shutdown(SyncSender<ShutdownResult>),
 }
 
 /// Internal completion events from spawned async tasks.
@@ -121,68 +128,111 @@ impl EvidenceWriter {
     }
 }
 
-/// Process-global bridge handle.
+/// Process-global bridge handle. A new handle is created if the previous
+/// service thread exited after an explicit shutdown (for example the next app
+/// opened in a headless test process, or a future re-open action).
+#[derive(Clone)]
 struct ServiceHandle {
     commands: UnboundedSender<Command>,
     snapshot: Arc<Mutex<CoreSnapshot>>,
+    alive: Arc<AtomicBool>,
 }
 
-static SERVICE: OnceLock<ServiceHandle> = OnceLock::new();
+static SERVICE: OnceLock<Mutex<Option<ServiceHandle>>> = OnceLock::new();
 
-/// Starts the service thread once; later calls are no-ops.
+fn service_slot() -> &'static Mutex<Option<ServiceHandle>> {
+    SERVICE.get_or_init(|| Mutex::new(None))
+}
+
+fn current_handle() -> Option<ServiceHandle> {
+    let guard = match service_slot().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard
+        .as_ref()
+        .filter(|handle| handle.alive.load(Ordering::SeqCst))
+        .cloned()
+}
+
+/// Starts the service thread if it is not running; keeps an alive service.
 pub fn ensure_service() {
-    let _ = SERVICE.get_or_init(|| {
-        let (commands, command_rx) = unbounded_channel();
-        let initial = CoreSnapshot {
-            phase: "starting".into(),
-            updated_unix_ms: unix_ms(),
-            ..CoreSnapshot::default()
-        };
-        let snapshot = Arc::new(Mutex::new(initial));
-        let thread_snapshot = Arc::clone(&snapshot);
-        let spawned = std::thread::Builder::new()
-            .name("audiolink-nsh-service".into())
-            .spawn(move || {
-                let runtime = match tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(4)
-                    .thread_name("audiolink-nsh-rt")
-                    .enable_all()
-                    .build()
-                {
-                    Ok(runtime) => runtime,
-                    Err(error) => {
-                        store_snapshot(
-                            &thread_snapshot,
-                            CoreSnapshot {
-                                phase: "error".into(),
-                                error: format!("创建引擎运行时失败：{error}"),
-                                updated_unix_ms: unix_ms(),
-                                ..CoreSnapshot::default()
-                            },
-                        );
-                        return;
-                    }
-                };
-                runtime.block_on(run_service(command_rx, thread_snapshot));
-            });
-        if let Err(error) = spawned {
-            store_snapshot(
-                &snapshot,
-                CoreSnapshot {
-                    phase: "error".into(),
-                    error: format!("启动引擎线程失败：{error}"),
-                    updated_unix_ms: unix_ms(),
-                    ..CoreSnapshot::default()
-                },
-            );
-        }
-        ServiceHandle { commands, snapshot }
+    crate::paths::capture_app_data_root();
+    if current_handle().is_some() {
+        return;
+    }
+    let mut guard = match service_slot().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if guard
+        .as_ref()
+        .is_some_and(|handle| handle.alive.load(Ordering::SeqCst))
+    {
+        return;
+    }
+    if let Ok(mut previous) = LAST_SHUTDOWN.lock() {
+        *previous = None;
+    }
+    let (commands, command_rx) = unbounded_channel();
+    let initial = CoreSnapshot {
+        phase: "starting".into(),
+        updated_unix_ms: unix_ms(),
+        ..CoreSnapshot::default()
+    };
+    let snapshot = Arc::new(Mutex::new(initial));
+    let thread_snapshot = Arc::clone(&snapshot);
+    let alive = Arc::new(AtomicBool::new(true));
+    let thread_alive = Arc::clone(&alive);
+    let spawned = std::thread::Builder::new()
+        .name("audiolink-nsh-service".into())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .thread_name("audiolink-nsh-rt")
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    store_snapshot(
+                        &thread_snapshot,
+                        CoreSnapshot {
+                            phase: "error".into(),
+                            error: format!("创建引擎运行时失败：{error}"),
+                            updated_unix_ms: unix_ms(),
+                            ..CoreSnapshot::default()
+                        },
+                    );
+                    thread_alive.store(false, Ordering::SeqCst);
+                    return;
+                }
+            };
+            runtime.block_on(run_service(command_rx, thread_snapshot));
+            thread_alive.store(false, Ordering::SeqCst);
+        });
+    if let Err(error) = spawned {
+        alive.store(false, Ordering::SeqCst);
+        store_snapshot(
+            &snapshot,
+            CoreSnapshot {
+                phase: "error".into(),
+                error: format!("启动引擎线程失败：{error}"),
+                updated_unix_ms: unix_ms(),
+                ..CoreSnapshot::default()
+            },
+        );
+    }
+    *guard = Some(ServiceHandle {
+        commands,
+        snapshot,
+        alive,
     });
 }
 
 /// Current snapshot (or an idle default before the service is started).
 pub fn snapshot() -> CoreSnapshot {
-    match SERVICE.get() {
+    match current_handle().or_else(|| service_slot().lock().ok().and_then(|guard| guard.clone())) {
         Some(handle) => handle
             .snapshot
             .lock()
@@ -195,7 +245,7 @@ pub fn snapshot() -> CoreSnapshot {
 /// Sends a command to the service thread, starting it if needed.
 fn send(command: Command) {
     ensure_service();
-    if let Some(handle) = SERVICE.get()
+    if let Some(handle) = current_handle()
         && let Err(error) = handle.commands.send(command)
         && let Ok(mut guard) = handle.snapshot.lock()
     {
@@ -233,7 +283,69 @@ pub fn stop_loopback() {
     send(Command::StopLoopback);
 }
 
-fn unix_ms() -> u64 {
+static LAST_SHUTDOWN: Mutex<Option<ShutdownResult>> = Mutex::new(None);
+
+/// Stops loopback, discovery and the engine, waiting up to `grace_ms` for the
+/// service thread to confirm audio threads have exited. Idempotent: repeated
+/// calls return the first recorded result without sending another command.
+pub fn shutdown(grace_ms: u32) -> ShutdownResult {
+    if let Ok(guard) = LAST_SHUTDOWN.lock()
+        && let Some(previous) = guard.clone()
+    {
+        return previous;
+    }
+    let Some(handle) = current_handle() else {
+        let result = ShutdownResult {
+            ran: false,
+            elapsed_ms: 0,
+            timed_out: false,
+            phase: "stopped".into(),
+            error: String::new(),
+        };
+        remember_shutdown(&result);
+        rollog::info("service", "shutdown requested before service start (nothing to stop)");
+        return result;
+    };
+    let (reply_tx, reply_rx) = sync_channel(1);
+    let grace = Duration::from_millis(u64::from(grace_ms.max(1)));
+    let result = if handle.commands.send(Command::Shutdown(reply_tx)).is_err() {
+        // Service thread already exited (a previous shutdown finished).
+        ShutdownResult {
+            ran: false,
+            elapsed_ms: 0,
+            timed_out: false,
+            phase: "stopped".into(),
+            error: String::new(),
+        }
+    } else {
+        match reply_rx.recv_timeout(grace) {
+            Ok(result) => result,
+            Err(_) => {
+                rollog::error(
+                    "service",
+                    &format!("shutdown timed out after {} ms", grace.as_millis()),
+                );
+                ShutdownResult {
+                    ran: true,
+                    elapsed_ms: u64::try_from(grace.as_millis()).unwrap_or(u64::MAX),
+                    timed_out: true,
+                    phase: "stopping".into(),
+                    error: format!("引擎收尾超过 {} ms", grace.as_millis()),
+                }
+            }
+        }
+    };
+    remember_shutdown(&result);
+    result
+}
+
+fn remember_shutdown(result: &ShutdownResult) {
+    if let Ok(mut guard) = LAST_SHUTDOWN.lock() {
+        *guard = Some(result.clone());
+    }
+}
+
+pub(crate) fn unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
@@ -248,16 +360,15 @@ fn store_snapshot(slot: &Arc<Mutex<CoreSnapshot>>, snapshot: CoreSnapshot) {
 
 /// Resolves where persistent identity files live, without touching product directories.
 fn resolve_data_dir() -> PathBuf {
-    if let Ok(value) = std::env::var("AUDIOLINK_NSH_DATA_DIR") {
-        let value = value.trim();
-        if !value.is_empty() {
-            return PathBuf::from(value);
-        }
+    crate::paths::core_data_dir()
+}
+
+fn codec_config(low_latency: bool) -> CodecConfig {
+    if low_latency {
+        CodecConfig::m1_low_delay_tight()
+    } else {
+        CodecConfig::m1_default()
     }
-    if let Some(dir) = nsh_core::data_dir() {
-        return dir.join("core");
-    }
-    std::env::temp_dir().join("audiolink-nsh-data")
 }
 
 /// Node display name from the machine name (override: `AUDIOLINK_NSH_NODE_NAME`).
@@ -424,6 +535,7 @@ struct Service {
     data_dir: PathBuf,
     node_name: String,
     requested_port: u16,
+    low_latency: bool,
     codec_summary: String,
     engine: Option<Arc<Engine>>,
     browser: Option<Browser>,
@@ -464,12 +576,16 @@ impl Service {
                 stopping: false,
                 done: false,
             });
+        let data_dir = resolve_data_dir();
+        let effective = settings::effective_settings(&data_dir);
+        let low_latency = effective.low_latency;
         Self {
             snapshot,
-            data_dir: resolve_data_dir(),
+            data_dir,
             node_name: resolve_node_name(),
             requested_port: resolve_listen_port(),
-            codec_summary: format_codec_summary(&CodecConfig::m1_default()),
+            low_latency,
+            codec_summary: format_codec_summary(&codec_config(low_latency)),
             engine: None,
             browser: None,
             advertiser: None,
@@ -501,7 +617,19 @@ impl Service {
 
     async fn start_engine(&mut self) {
         let identity_dir = self.data_dir.join("identity");
+        rollog::info(
+            "service",
+            &format!(
+                "starting engine: node={:?} data_dir={} low_latency={} codec={:?} requested_port={}",
+                self.node_name,
+                self.data_dir.display(),
+                self.low_latency,
+                self.codec_summary,
+                self.requested_port
+            ),
+        );
         if let Err(error) = std::fs::create_dir_all(&identity_dir) {
+            rollog::error("service", &format!("create identity dir failed: {error}"));
             self.phase_error(format!("创建身份目录失败：{error}"));
             return;
         }
@@ -523,7 +651,7 @@ impl Service {
         for (index, port) in ports.iter().enumerate() {
             let mut config = EngineConfig::new(self.node_name.clone(), identity_dir.clone());
             config.listen = SocketAddr::from((Ipv4Addr::UNSPECIFIED, *port));
-            config.codec = CodecConfig::m1_default();
+            config.codec = codec_config(self.low_latency);
             config.capture = capture.clone();
             config.playout = playout.clone();
             match Engine::start(config).await {
@@ -534,9 +662,26 @@ impl Service {
                             "默认端口 {} 不可用，已改用临时端口 {}",
                             self.requested_port, actual_port
                         );
+                        rollog::warn(
+                            "service",
+                            &format!(
+                                "default port {} unavailable, fell back to ephemeral port {}",
+                                self.requested_port, actual_port
+                            ),
+                        );
                     }
                     let _accept = engine.spawn_accept_loop();
                     let info = engine.info();
+                    rollog::info(
+                        "service",
+                        &format!(
+                            "engine started: id={} addr={} platform={:?} codec={:?}",
+                            info.id.short(),
+                            engine.local_addr(),
+                            info.platform.as_str(),
+                            self.codec_summary
+                        ),
+                    );
                     if info.caps.contains(Caps::CAN_SEND) {
                         let beacon = DiscoveryBeacon::new(
                             info.id.short(),
@@ -546,15 +691,23 @@ impl Service {
                             actual_port,
                         );
                         match Advertiser::start(beacon) {
-                            Ok(advertiser) => self.advertiser = Some(advertiser),
+                            Ok(advertiser) => {
+                                self.advertiser = Some(advertiser);
+                                rollog::info("discovery", &format!("advertiser started on port {actual_port}"));
+                            }
                             Err(error) => {
+                                rollog::warn("discovery", &format!("advertiser failed: {error}"));
                                 append_notice(&mut self.notice, format!("局域网广播不可用：{error}"));
                             }
                         }
                     }
                     match Browser::start(Some(info.id.short())) {
-                        Ok(browser) => self.browser = Some(browser),
+                        Ok(browser) => {
+                            self.browser = Some(browser);
+                            rollog::info("discovery", "browser started");
+                        }
                         Err(error) => {
+                            rollog::warn("discovery", &format!("browser failed: {error}"));
                             append_notice(&mut self.notice, format!("局域网发现不可用：{error}"));
                         }
                     }
@@ -562,10 +715,12 @@ impl Service {
                     return;
                 }
                 Err(error) => {
+                    rollog::warn("service", &format!("engine start on port {port} failed: {error}"));
                     last_error = error.to_string();
                 }
             }
         }
+        rollog::error("service", &format!("engine failed to start: {last_error}"));
         self.phase_error(format!("引擎启动失败：{last_error}"));
     }
 
@@ -576,6 +731,7 @@ impl Service {
     fn handle_command(&mut self, command: Command, internal_tx: &UnboundedSender<Internal>) {
         match command {
             Command::SetBroadcast(on) => {
+                rollog::info("shell", &format!("broadcast armed={on}"));
                 self.wants_broadcast = on;
                 self.send_failed.clear();
                 self.last_error.clear();
@@ -584,10 +740,12 @@ impl Service {
                 let addr = match parse_connect_addr(&text) {
                     Ok(addr) => addr,
                     Err(error) => {
+                        rollog::warn("connect", &format!("invalid address {text:?}: {error}"));
                         self.last_error = error;
                         return;
                     }
                 };
+                rollog::info("connect", &format!("connecting to {addr}"));
                 let key = addr.to_string();
                 if self.connect_pending.contains(&key) {
                     return;
@@ -611,6 +769,7 @@ impl Service {
                 });
             }
             Command::Disconnect(peer_id) => {
+                rollog::info("connect", &format!("disconnect requested: {peer_id}"));
                 let Some(engine) = self.engine.clone() else {
                     self.last_error = "内核尚未运行，无法断开".into();
                     return;
@@ -644,6 +803,7 @@ impl Service {
             }
             Command::StartLoopback => self.begin_loopback(internal_tx),
             Command::StopLoopback => self.stop_loopback(internal_tx),
+            Command::Shutdown(_) => {}
         }
     }
 
@@ -659,6 +819,7 @@ impl Service {
         self.loopback_error.clear();
         self.loopback_phase = "starting".into();
         self.loopback_pending = true;
+        rollog::info("loopback", "starting local loopback peer");
         let tx = internal_tx.clone();
         let data_dir = self.data_dir.clone();
         let meter = Arc::clone(&self.loopback_meter);
@@ -684,6 +845,7 @@ impl Service {
         };
         self.loopback_stopping = true;
         self.loopback_phase = "stopping".into();
+        rollog::info("loopback", "stopping local loopback peer");
         self.sending.remove(&run.peer_on_main);
         self.send_pending.remove(&run.peer_on_main);
         self.stop_pending.remove(&run.peer_on_main);
@@ -712,18 +874,26 @@ impl Service {
             Internal::ConnectDone { addr, result } => {
                 self.connect_pending.remove(&addr);
                 match result {
-                    Ok(_) => self.last_error.clear(),
-                    Err(error) => self.last_error = format!("连接 {addr} 失败：{error}"),
+                    Ok(id) => {
+                        rollog::info("connect", &format!("connected {addr} peer={}", id.short()));
+                        self.last_error.clear();
+                    }
+                    Err(error) => {
+                        rollog::warn("connect", &format!("connect {addr} failed: {error}"));
+                        self.last_error = format!("连接 {addr} 失败：{error}");
+                    }
                 }
             }
             Internal::SendStarted { peer, result } => {
                 self.send_pending.remove(&peer);
                 match result {
                     Ok(()) => {
+                        rollog::info("stream", &format!("started sending to {}", peer.short()));
                         self.sending.insert(peer);
                         self.send_failed.remove(&peer);
                     }
                     Err(error) => {
+                        rollog::warn("stream", &format!("start sending to {} failed: {error}", peer.short()));
                         self.send_failed.insert(peer, error.clone());
                         self.last_error = format!("开始广播失败：{error}");
                     }
@@ -732,7 +902,9 @@ impl Service {
             Internal::SendStopped { peer, result } => {
                 self.stop_pending.remove(&peer);
                 self.sending.remove(&peer);
+                rollog::info("stream", &format!("stopped sending to {}", peer.short()));
                 if let Err(error) = result {
+                    rollog::warn("stream", &format!("stop sending failed: {error}"));
                     self.last_error = format!("停止发送失败：{error}");
                 }
             }
@@ -740,24 +912,30 @@ impl Service {
                 self.disconnect_pending.remove(&peer);
                 match result {
                     Ok(_) => {
+                        rollog::info("connect", &format!("disconnected {}", peer.short()));
                         self.sending.remove(&peer);
                         self.send_pending.remove(&peer);
                         self.stop_pending.remove(&peer);
                         self.send_failed.remove(&peer);
                     }
-                    Err(error) => self.last_error = format!("断开失败：{error}"),
+                    Err(error) => {
+                        rollog::warn("connect", &format!("disconnect failed: {error}"));
+                        self.last_error = format!("断开失败：{error}");
+                    }
                 }
             }
             Internal::LoopbackStarted { result } => {
                 self.loopback_pending = false;
                 match result {
                     Ok(run) => {
+                        rollog::info("loopback", &format!("loopback running at {}", run.addr));
                         self.sending.insert(run.peer_on_main);
                         self.loopback = Some(run);
                         self.loopback_phase = "running".into();
                         self.loopback_error.clear();
                     }
                     Err(error) => {
+                        rollog::error("loopback", &format!("loopback start failed: {error}"));
                         self.loopback_phase = "error".into();
                         self.loopback_error = error;
                     }
@@ -767,10 +945,12 @@ impl Service {
                 self.loopback_stopping = false;
                 match result {
                     Ok(stop_ms) => {
+                        rollog::info("loopback", &format!("loopback stopped in {stop_ms} ms"));
                         self.loopback_phase = "off".into();
                         self.loopback_last_stop_ms = stop_ms;
                     }
                     Err(error) => {
+                        rollog::error("loopback", &format!("loopback stop failed: {error}"));
                         self.loopback_phase = "error".into();
                         self.loopback_error = error;
                     }
@@ -889,6 +1069,8 @@ impl Service {
             error: self.last_error.clone(),
             notice: self.notice.clone(),
             updated_unix_ms: unix_ms(),
+            shutdown_ms: 0,
+            shutdown_timed_out: false,
             ..CoreSnapshot::default()
         };
         next.capture_device = lock_text(&self.capture_device);
@@ -1133,12 +1315,84 @@ fn append_notice(slot: &mut String, message: String) {
     }
 }
 
+/// Stops the loopback peer (if any), discovery, active sends and the main
+/// engine, waiting for their threads to exit. Returns the elapsed milliseconds.
+async fn shutdown_service(service: &mut Service) -> (u64, String) {
+    let started = Instant::now();
+    rollog::info(
+        "service",
+        &format!(
+            "shutdown begin: engine={} loopback={} sending={} peers={}",
+            service.engine.is_some(),
+            service.loopback.is_some(),
+            service.sending.len(),
+            service
+                .engine
+                .as_ref()
+                .map(|engine| engine.peers().len())
+                .unwrap_or(0)
+        ),
+    );
+    let error = String::new();
+    let main_engine = service.engine.clone();
+    if let Some(run) = service.loopback.take() {
+        let loopback_started = Instant::now();
+        if let Some(engine) = &main_engine {
+            let _ = engine.stop_send(run.peer_on_main).await;
+            let _ = engine.disconnect(run.peer_on_main).await;
+        }
+        run.engine.shutdown().await;
+        let loopback_ms = u64::try_from(loopback_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        rollog::info("loopback", &format!("loopback shut down during exit in {loopback_ms} ms"));
+        service.loopback_phase = "off".into();
+        service.loopback_last_stop_ms = loopback_ms;
+    }
+    // Drop discovery beacons/listeners before closing the endpoint so peers
+    // stop seeing this node while shutdown is in progress.
+    let advertiser = service.advertiser.take();
+    let browser = service.browser.take();
+    drop(advertiser);
+    drop(browser);
+    if let Some(engine) = service.engine.take() {
+        for id in service.sending.drain() {
+            if let Err(error) = engine.stop_send(id).await {
+                rollog::warn("stream", &format!("stop_send during shutdown failed: {error}"));
+            }
+        }
+        for peer in engine.peers() {
+            if let Err(error) = engine.disconnect(peer.id).await {
+                rollog::warn("connect", &format!("disconnect during shutdown failed: {error}"));
+            }
+        }
+        let engine_started = Instant::now();
+        engine.shutdown().await;
+        rollog::info(
+            "service",
+            &format!(
+                "engine shutdown completed in {} ms",
+                engine_started.elapsed().as_millis()
+            ),
+        );
+    }
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    rollog::info("service", &format!("shutdown complete in {elapsed_ms} ms"));
+    (elapsed_ms, error)
+}
+
 async fn run_service(
     mut command_rx: UnboundedReceiver<Command>,
     snapshot: Arc<Mutex<CoreSnapshot>>,
 ) {
     let (internal_tx, mut internal_rx) = unbounded_channel::<Internal>();
     let mut service = Service::new(Arc::clone(&snapshot));
+    rollog::info(
+        "service",
+        &format!(
+            "service thread starting: log_dir={} core_log={}",
+            crate::paths::log_dir().display(),
+            crate::paths::core_log_file().display()
+        ),
+    );
     service.start_engine().await;
     service.tick(&internal_tx);
     service.refresh_snapshot();
@@ -1149,6 +1403,30 @@ async fn run_service(
         tokio::select! {
             command = command_rx.recv() => {
                 match command {
+                    Some(Command::Shutdown(reply)) => {
+                        let (elapsed_ms, error) = shutdown_service(&mut service).await;
+                        if let Ok(mut guard) = snapshot.lock() {
+                            guard.phase = "stopped".into();
+                            guard.shutdown_ms = elapsed_ms;
+                            guard.shutdown_timed_out = false;
+                            guard.updated_unix_ms = unix_ms();
+                        }
+                        // Mark the handle dead before replying so a subsequent
+                        // Core.start creates a fresh service.
+                        if let Ok(guard) = service_slot().lock()
+                            && let Some(handle) = guard.as_ref()
+                        {
+                            handle.alive.store(false, Ordering::SeqCst);
+                        }
+                        let _ = reply.send(ShutdownResult {
+                            ran: true,
+                            elapsed_ms,
+                            timed_out: false,
+                            phase: "stopped".into(),
+                            error,
+                        });
+                        break;
+                    }
                     Some(command) => service.handle_command(command, &internal_tx),
                     None => break,
                 }

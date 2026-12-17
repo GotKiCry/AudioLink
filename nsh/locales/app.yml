@@ -765,3 +765,297 @@ m.update_permission:
 m.update_failed:
   en: "Update failed: %{message}"
   zh-CN: "更新失败：%{message}"
+
+# ---- M3 Windows desktop shell (App.tsx) ----
+
+nav.settings:
+  en: "Settings"
+  zh-CN: "设置"
+
+tray.show:
+  en: "Show main window"
+  zh-CN: "显示主窗口"
+
+tray.start:
+  en: "Start broadcast"
+  zh-CN: "开始广播"
+
+tray.pause:
+  en: "Pause broadcast"
+  zh-CN: "暂停广播"
+
+tray.status:
+  en: "Status"
+  zh-CN: "状态"
+
+tray.status_broadcasting:
+  en: "Broadcasting to %{count} devices"
+  zh-CN: "正在广播给 %{count} 台设备"
+
+tray.status_waiting:
+  en: "Broadcast armed · waiting for a peer"
+  zh-CN: "已开启广播 · 等待对端"
+
+tray.status_receiving:
+  en: "Receiving audio"
+  zh-CN: "正在接收音频"
+
+tray.status_loopback:
+  en: "Local loopback running"
+  zh-CN: "本机回环运行中"
+
+tray.status_paused:
+  en: "Paused · connections kept"
+  zh-CN: "已暂停 · 连接保持"
+
+tray.status_idle:
+  en: "Not broadcasting"
+  zh-CN: "未在广播"
+
+tray.quit:
+  en: "Quit AudioLink"
+  zh-CN: "退出 AudioLink"
+
+settings.title:
+  en: "Settings"
+  zh-CN: "设置"
+
+settings.subtitle:
+  en: "Tray, startup, language, updates, logs and legacy data."
+  zh-CN: "托盘、开机启动、语言、更新、日志与旧版数据。"
+
+settings.general_title:
+  en: "General"
+  zh-CN: "通用"
+
+settings.close_to_tray_title:
+  en: "Close to tray"
+  zh-CN: "关闭到托盘"
+
+settings.close_to_tray_body:
+  en: "Closing the window hides it to the system tray; the engine and audio keep running. Use the tray menu to quit explicitly."
+  zh-CN: "关闭窗口会隐藏到系统托盘，引擎与音频继续运行；请在托盘菜单中显式退出。"
+
+settings.autostart_title:
+  en: "Open at login"
+  zh-CN: "开机自启"
+
+settings.autostart_body:
+  en: "Writes the current user's Run entry for this executable. Off by default; only changed when you toggle it here."
+  zh-CN: "在当前用户的 Run 启动项中登记本程序；默认关闭，只在你切换此开关时写入系统。"
+
+settings.autostart_on:
+  en: "On"
+  zh-CN: "已开启"
+
+settings.autostart_off:
+  en: "Off"
+  zh-CN: "已关闭"
+
+settings.autostart_loading:
+  en: "Reading startup state…"
+  zh-CN: "正在读取启动项…"
+
+settings.autostart_error:
+  en: "Startup setting failed: %{error}"
+  zh-CN: "启动项设置失败：%{error}"
+
+settings.low_latency_title:
+  en: "Low latency mode (next engine start)"
+  zh-CN: "低延迟模式（下次启动引擎生效）"
+
+settings.low_latency_body:
+  en: "Uses 10 ms Opus frames (100 packets/s) on the sending side. Applies the next time the engine starts; current sessions are unchanged."
+  zh-CN: "发送方向使用 10 ms Opus 帧（100 包/秒）；下次启动引擎生效，当前会话不变。"
+
+settings.low_latency_source_nsh:
+  en: "Saved in NSH settings"
+  zh-CN: "来自 NSH 设置"
+
+settings.low_latency_source_legacy:
+  en: "Imported from the old Tauri settings (read-only), not yet changed here"
+  zh-CN: "已按旧 Tauri 设置（只读）继承，尚未在 NSH 中修改"
+
+settings.low_latency_source_default:
+  en: "Default (standard 20 ms frames)"
+  zh-CN: "默认值（标准 20 ms 帧）"
+
+settings.language_title:
+  en: "Language"
+  zh-CN: "语言"
+
+settings.language_body:
+  en: "System follows Windows' preferred language; a fixed choice applies to this shell immediately."
+  zh-CN: "跟随系统使用 Windows 首选语言；固定选项会立即应用到本外壳。"
+
+settings.language_system:
+  en: "Follow system"
+  zh-CN: "跟随系统"
+
+settings.language_zh:
+  en: "简体中文"
+  zh-CN: "简体中文"
+
+settings.language_en:
+  en: "English"
+  zh-CN: "English"
+
+settings.data_title:
+  en: "Data and compatibility with the classic desktop app"
+  zh-CN: "数据目录与旧版桌面端共存"
+
+settings.data_core_dir:
+  en: "NSH data: %{path}"
+  zh-CN: "NSH 数据目录：%{path}"
+
+settings.data_log_dir:
+  en: "Log directory: %{path}"
+  zh-CN: "日志目录：%{path}"
+
+settings.legacy_found:
+  en: "Classic Tauri data found at %{path} (read-only)"
+  zh-CN: "发现旧 Tauri 数据：%{path}（只读，不会被修改）"
+
+settings.legacy_missing:
+  en: "No classic Tauri data at %{path}"
+  zh-CN: "未发现旧 Tauri 数据：%{path}"
+
+settings.legacy_detail:
+  en: "Settings: %{settings} · Identity: %{identity}"
+  zh-CN: "设置文件：%{settings} · 身份文件：%{identity}"
+
+settings.legacy_yes:
+  en: "present"
+  zh-CN: "存在"
+
+settings.legacy_no:
+  en: "none"
+  zh-CN: "无"
+
+settings.legacy_identity_nsh:
+  en: "NSH identity: %{id}"
+  zh-CN: "NSH 身份：%{id}"
+
+settings.legacy_identity_old:
+  en: "Classic identity: %{id}"
+  zh-CN: "旧版身份：%{id}"
+
+settings.import_legacy:
+  en: "Copy classic identity into NSH"
+  zh-CN: "导入旧版身份到 NSH"
+
+settings.import_confirm_title:
+  en: "Copy the classic identity? The old app's files are only read. Any existing NSH identity is backed up as identity.bak-* inside the NSH directory before replacing. Restart the app afterwards."
+  zh-CN: "复制旧版身份？只会读取旧应用文件；如 NSH 已有身份，会先备份为 NSH 目录下的 identity.bak-* 再替换。导入后需要重启应用生效。"
+
+settings.import_confirm:
+  en: "Copy identity"
+  zh-CN: "确认导入"
+
+settings.import_cancel:
+  en: "Cancel"
+  zh-CN: "取消"
+
+settings.import_done:
+  en: "Imported identity %{id}; restart the app to use it."
+  zh-CN: "已导入身份 %{id}；重启应用后生效。"
+
+settings.logs_title:
+  en: "Logs"
+  zh-CN: "日志"
+
+settings.logs_body:
+  en: "Bridge log rotates at 1 MiB (core.log plus 3 backups); the NSH runner writes app.log in the same folder. Export bundles both tails."
+  zh-CN: "桥接日志按 1 MiB 轮转（core.log 加 3 个备份）；NSH 运行时在同一目录写 app.log。导出会合并两者的尾部内容。"
+
+settings.logs_files:
+  en: "Files: %{files}"
+  zh-CN: "文件：%{files}"
+
+settings.logs_none:
+  en: "No log files yet."
+  zh-CN: "尚无日志文件。"
+
+settings.open_log_dir:
+  en: "Open log folder"
+  zh-CN: "打开日志目录"
+
+settings.export_logs:
+  en: "Export logs"
+  zh-CN: "导出日志"
+
+settings.logs_export_ok:
+  en: "Exported %{bytes} bytes to %{path}"
+  zh-CN: "已导出 %{bytes} 字节到 %{path}"
+
+settings.logs_action_failed:
+  en: "Log action failed: %{message}"
+  zh-CN: "日志操作失败：%{message}"
+
+settings.update_title:
+  en: "Software update"
+  zh-CN: "软件更新"
+
+settings.update_current:
+  en: "Version %{version}"
+  zh-CN: "当前版本 %{version}"
+
+settings.update_dev:
+  en: "Development run (updater is disabled until packaged)"
+  zh-CN: "开发运行（打包后才启用更新检查）"
+
+settings.update_feed:
+  en: "Feed: %{url}"
+  zh-CN: "更新源：%{url}"
+
+settings.update_hint:
+  en: "Checks only when you press the button. The manifest signature, version, archive size and SHA-256 are verified before installing; a failed check never stops the engine."
+  zh-CN: "只在点击时检查。安装前会校验清单签名、版本、包大小与 SHA-256；检查失败不会影响正在运行的引擎。"
+
+settings.update_check:
+  en: "Check for updates"
+  zh-CN: "检查更新"
+
+settings.update_checking:
+  en: "Checking…"
+  zh-CN: "正在检查…"
+
+settings.update_up_to_date:
+  en: "Up to date (%{version})"
+  zh-CN: "已是最新版本（%{version}）"
+
+settings.update_available:
+  en: "Version %{version} available (current %{current})"
+  zh-CN: "发现新版本 %{version}（当前 %{current}）"
+
+settings.update_notes:
+  en: "Release notes"
+  zh-CN: "更新说明"
+
+settings.update_download:
+  en: "Download %{version}"
+  zh-CN: "下载 %{version}"
+
+settings.update_downloading:
+  en: "Downloading %{percent}%"
+  zh-CN: "正在下载 %{percent}%"
+
+settings.update_ready:
+  en: "Version %{version} downloaded and verified"
+  zh-CN: "已下载并校验 %{version}"
+
+settings.update_install:
+  en: "Install and restart"
+  zh-CN: "安装并重启"
+
+settings.update_installing:
+  en: "Installing and restarting…"
+  zh-CN: "正在安装并重启…"
+
+settings.update_open_release:
+  en: "Open download page"
+  zh-CN: "打开发布页面"
+
+settings.update_error:
+  en: "Update failed: %{error}"
+  zh-CN: "更新失败：%{error}"

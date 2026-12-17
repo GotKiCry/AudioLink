@@ -219,4 +219,140 @@ pub struct CoreSnapshot {
     pub notice: String,
     /// Wall-clock timestamp of this snapshot in Unix milliseconds.
     pub updated_unix_ms: u64,
+    /// Duration of the explicit engine shutdown in milliseconds (0 until shut down).
+    pub shutdown_ms: u64,
+    /// Whether the last explicit shutdown hit its caller's grace timeout.
+    pub shutdown_timed_out: bool,
+}
+
+/// Settings, data-directory and legacy-compatibility snapshot for the
+/// Windows shell's settings screen.
+#[derive(Debug, Clone, Default, PartialEq, JsObject, Serialize)]
+pub struct SettingsSnapshot {
+    /// NSH core data directory (identity, loopback peer, bridge settings).
+    pub core_data_dir: String,
+    /// Configured log directory (NSH runner `app.log` + bridge `core.log`).
+    pub log_dir: String,
+    /// Absolute path of the rolling bridge log.
+    pub core_log_file: String,
+    /// Absolute path of the NSH runner log, empty when not configured.
+    pub nsh_log_file: String,
+    /// Effective low-latency setting for the next engine start.
+    pub low_latency: bool,
+    /// Where `low_latency` came from: `nsh-settings`, `legacy-tauri-import` or `default`.
+    pub low_latency_source: String,
+    /// Old Tauri data directory (read-only).
+    pub legacy_dir: String,
+    /// Whether the old Tauri data directory exists.
+    pub legacy_exists: bool,
+    /// Whether the old Tauri `settings.json` exists.
+    pub legacy_has_settings: bool,
+    /// Whether the old Tauri identity (`cert.pem` + `key.pem`) exists.
+    pub legacy_has_identity: bool,
+    /// Old Tauri `lowLatency` value when the file declares one.
+    pub legacy_low_latency: bool,
+    /// Whether the NSH core directory already has an identity pair.
+    pub identity_present: bool,
+    /// Short fingerprint of the NSH identity, empty when absent/invalid.
+    pub identity_id_short: String,
+    /// Short fingerprint of the legacy Tauri identity, empty when absent/invalid.
+    pub legacy_identity_id_short: String,
+    /// Update feed manifest URL currently used by the shell.
+    pub update_feed_url: String,
+    /// Where the update feed URL came from: `env` or `default`.
+    pub update_feed_source: String,
+}
+
+/// Result of copying the old Tauri identity into the NSH data directory.
+#[derive(Debug, Clone, Default, PartialEq, JsObject, Serialize)]
+pub struct LegacyImportResult {
+    /// Whether the copy succeeded.
+    pub ok: bool,
+    /// Human-readable outcome or refusal reason.
+    pub message: String,
+    /// Fingerprint of the imported identity.
+    pub identity_id_short: String,
+}
+
+/// Result of an explicit engine shutdown request.
+#[derive(Debug, Clone, Default, PartialEq, JsObject, Serialize)]
+pub struct ShutdownResult {
+    /// Whether an engine service was running and shut down by this call.
+    pub ran: bool,
+    /// Time spent stopping loopback/engine/audio threads, in milliseconds.
+    pub elapsed_ms: u64,
+    /// Whether the caller's grace period expired before cleanup finished.
+    pub timed_out: bool,
+    /// Service phase after the call (`stopped` or `stopping`).
+    pub phase: String,
+    /// Error text, empty when clean.
+    pub error: String,
+}
+
+/// Generic action result (open log folder, etc.).
+#[derive(Debug, Clone, Default, PartialEq, JsObject, Serialize)]
+pub struct ActionResult {
+    /// Whether the action succeeded.
+    pub ok: bool,
+    /// Human-readable detail/path on success or error text on failure.
+    pub message: String,
+}
+
+/// One log file in the configured log directory.
+#[derive(Debug, Clone, Default, PartialEq, JsObject, Serialize)]
+pub struct LogFileEntry {
+    /// File name (`core.log`, `core.log.1`, `app.log`, …).
+    pub name: String,
+    /// Absolute path.
+    pub path: String,
+    /// Size in bytes.
+    pub size: u64,
+}
+
+/// Log directory summary for the settings screen.
+#[derive(Debug, Clone, Default, PartialEq, JsObject, Serialize)]
+pub struct LogInfo {
+    /// Configured log directory.
+    pub log_dir: String,
+    /// Rolling bridge log path.
+    pub core_log_file: String,
+    /// NSH runner log path (empty when the runner has none).
+    pub nsh_log_file: String,
+    /// Log files currently present.
+    pub files: Vec<LogFileEntry>,
+    /// Rotation size limit per file in bytes.
+    pub max_bytes: u64,
+    /// Number of rotated files kept per stream.
+    pub rotated_files: u32,
+}
+
+/// Non-interactive evidence hooks read from environment variables. Empty /
+/// zero values disable every hook; normal users never set them.
+#[derive(Debug, Clone, Default, PartialEq, JsObject, Serialize)]
+pub struct E2eConfig {
+    /// Quit via the normal explicit shutdown path after this many milliseconds (0 = off).
+    pub auto_quit_ms: u32,
+    /// Quit after the built-in selftest loopback has stopped (AUDIOLINK_NSH_QUIT_AFTER_SELFTEST=1).
+    pub quit_after_selftest: bool,
+    /// Update autotest mode: `check` or `install` (empty = off).
+    pub update_mode: String,
+    /// Launch-at-login autotest mode: `read`, `on` or `off` (empty = off).
+    pub autostart_mode: String,
+    /// Startup locale override (`en`, `zh-CN`, `system`; empty = follow stored/system).
+    pub locale: String,
+    /// Start on the Settings view (AUDIOLINK_NSH_OPEN_SETTINGS=1).
+    pub open_settings: bool,
+}
+
+/// Result of exporting a combined diagnostic log bundle.
+#[derive(Debug, Clone, Default, PartialEq, JsObject, Serialize)]
+pub struct LogExportResult {
+    /// Whether the bundle was written.
+    pub ok: bool,
+    /// Absolute path of the exported text file.
+    pub path: String,
+    /// Bundle size in bytes.
+    pub bytes: u64,
+    /// Human-readable message.
+    pub message: String,
 }
