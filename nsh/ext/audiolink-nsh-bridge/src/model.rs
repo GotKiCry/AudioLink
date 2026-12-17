@@ -90,6 +90,17 @@ pub struct PeerSnapshot {
     pub is_loopback: bool,
     /// Negotiated frame length for a received stream (0 = none/not negotiated).
     pub negotiated_frame_ms: u32,
+    /// Effective Opus frame length in ms for this peer's stream: the negotiated
+    /// receive frame when present, else the telemetry codec frame (the peer's
+    /// STREAM_STATS frame when sending). 0 = no stream/unknown.
+    pub frame_ms: u32,
+    /// Whether fresh per-device telemetry is available: receiving peers use
+    /// local playout telemetry while streaming; sending peers need a fresh
+    /// peer STREAM_STATS report. Without it loss/buffer/underruns render as "—".
+    pub metrics_available: bool,
+    /// Playout buffer depth in frames (`buffer_level_us / frame_ms`), 0 when
+    /// unavailable (check `metrics_available` and `frame_ms` before showing).
+    pub buffer_frames: u32,
     /// Smoothed QUIC RTT in microseconds.
     pub rtt_us: u32,
     /// Arrival jitter P50 in microseconds.

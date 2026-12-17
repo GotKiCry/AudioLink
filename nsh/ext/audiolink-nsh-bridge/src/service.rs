@@ -1321,7 +1321,23 @@ impl Service {
                 // Sender side: the peer's 1 Hz STREAM_STATS carries its playout
                 // buffer/underrun/loss view; local telemetry carries RTT/bitrate.
                 // Receiver side: local telemetry is the playout view.
-                let stats = effective_stats(engine, status.id, status.stats, sending);
+                let remote_fresh = engine.fresh_peer_stats(status.id, PEER_FEEDBACK_TTL);
+                let local = engine.telemetry(status.id).unwrap_or(status.stats);
+                let stats = effective_stats(local, remote_fresh, sending);
+                let negotiated_frame_ms =
+                    u32::from(engine.negotiated_frame_ms(status.id).unwrap_or(0));
+                let frame_ms = effective_frame_ms(
+                    streaming,
+                    negotiated_frame_ms,
+                    u32::from(stats.codec.frame_ms),
+                );
+                let metrics_available =
+                    peer_metrics_available(streaming, sending, remote_fresh.is_some());
+                let buffer_frames = if metrics_available {
+                    buffer_frames(stats.buffer_level_us, frame_ms).unwrap_or(0)
+                } else {
+                    0
+                };
                 let breakdown = engine.underrun_breakdown(status.id).unwrap_or_default();
                 let snapshot = PeerSnapshot {
                     id_short: status.id.short(),
@@ -1332,7 +1348,10 @@ impl Service {
                     streaming,
                     sending,
                     is_loopback,
-                    negotiated_frame_ms: u32::from(engine.negotiated_frame_ms(status.id).unwrap_or(0)),
+                    negotiated_frame_ms,
+                    frame_ms,
+                    metrics_available,
+                    buffer_frames,
                     rtt_us: stats.rtt_us,
                     jitter_us: stats.jitter_us,
                     jitter_p95_us: stats.jitter_p95_us,
@@ -1476,20 +1495,47 @@ fn lock_text(slot: &SharedText) -> String {
     slot.lock().map(|guard| guard.clone()).unwrap_or_default()
 }
 
+/// Freshness window for the peer's 1 Hz `STREAM_STATS` report. Reports older
+/// than this are treated as missing feedback, not as zero loss/buffer.
+const PEER_FEEDBACK_TTL: Duration = Duration::from_secs(5);
+
+fn effective_frame_ms(streaming: bool, negotiated_frame_ms: u32, codec_frame_ms: u32) -> u32 {
+    if !streaming {
+        return 0;
+    }
+    if negotiated_frame_ms > 0 {
+        negotiated_frame_ms
+    } else {
+        codec_frame_ms
+    }
+}
+
+fn peer_metrics_available(streaming: bool, sending: bool, remote_fresh: bool) -> bool {
+    streaming && (!sending || remote_fresh)
+}
+
+/// Converts a playout buffer level in microseconds to whole frames for the
+/// stream's effective frame length. `None` when the frame length is unknown.
+fn buffer_frames(buffer_level_us: u32, frame_ms: u32) -> Option<u32> {
+    if frame_ms == 0 {
+        return None;
+    }
+    let frame_us = frame_ms.saturating_mul(1_000);
+    Some(buffer_level_us.saturating_add(frame_us / 2) / frame_us)
+}
+
 /// Merges local telemetry with the peer's latest 1 Hz `STREAM_STATS`.
 ///
 /// On the sending side the receiver's report is the one with playout buffer,
 /// underruns, loss and e2e; local telemetry provides RTT/bitrate. On the
 /// receiving side local telemetry is the playout view and the peer report only
-/// fills missing RTT/bitrate. Stale peer reports are ignored.
+/// fills missing RTT/bitrate. `remote` is `None` when the peer report is stale
+/// or has never arrived, so missing feedback never turns into fake zeros.
 fn effective_stats(
-    engine: &Engine,
-    id: NodeId,
-    fallback: StreamStats,
+    local: StreamStats,
+    remote: Option<StreamStats>,
     sending: bool,
 ) -> StreamStats {
-    let local = engine.telemetry(id).unwrap_or(fallback);
-    let remote = engine.fresh_peer_stats(id, Duration::from_secs(5));
     match (sending, remote) {
         (true, Some(remote)) => {
             let mut merged = remote;
@@ -1740,6 +1786,101 @@ mod tests {
             low_latency_action(true, false, true),
             LowLatencyAction::RestartEngine
         );
+    }
+
+    fn stats(
+        stream_id: u32,
+        rtt_us: u32,
+        loss_pct_x100: u16,
+        bitrate_bps: u32,
+        frame_ms: u8,
+        buffer_level_us: u32,
+        underruns: u32,
+    ) -> StreamStats {
+        StreamStats {
+            stream_id,
+            rtt_us,
+            loss_pct_x100,
+            bitrate_bps,
+            codec: audiolink_types::CodecStats {
+                frame_ms,
+                channels: 2,
+                complexity: 10,
+            },
+            buffer_level_us,
+            underruns,
+            ..StreamStats::default()
+        }
+    }
+
+    #[test]
+    fn effective_stats_keeps_per_peer_sending_feedback_isolated() {
+        let local_a = stats(1, 8_000, 0, 96_000, 20, 0, 0);
+        let remote_a = stats(1, 30_000, 250, 128_000, 10, 90_000, 3);
+        let local_b = stats(1, 15_000, 0, 80_000, 20, 0, 0);
+        let remote_b = stats(1, 40_000, 0, 160_000, 20, 40_000, 1);
+
+        let a = effective_stats(local_a, Some(remote_a), true);
+        let b = effective_stats(local_b, Some(remote_b), true);
+        assert_eq!(a.rtt_us, 8_000, "sending RTT comes from local telemetry");
+        assert_eq!(a.loss_pct_x100, 250);
+        assert_eq!(a.buffer_level_us, 90_000);
+        assert_eq!(a.underruns, 3);
+        assert_eq!(a.codec.frame_ms, 10);
+        assert_eq!(b.rtt_us, 15_000);
+        assert_eq!(b.loss_pct_x100, 0);
+        assert_eq!(b.buffer_level_us, 40_000);
+        assert_eq!(b.underruns, 1);
+        assert_eq!(b.codec.frame_ms, 20);
+        // Peer A's remote values never leak into B.
+        assert_ne!(b.buffer_level_us, a.buffer_level_us);
+        assert_ne!(b.underruns, a.underruns);
+    }
+
+    #[test]
+    fn effective_stats_receiving_uses_local_playout_and_fills_missing_rtt() {
+        let local = stats(1, 0, 300, 0, 10, 80_000, 2);
+        let remote = stats(1, 42_000, 900, 144_000, 20, 999_000, 77);
+        let merged = effective_stats(local, Some(remote), false);
+        assert_eq!(merged.buffer_level_us, 80_000, "receiving keeps local buffer");
+        assert_eq!(merged.underruns, 2, "receiving keeps local underruns");
+        assert_eq!(merged.loss_pct_x100, 300, "receiving keeps local loss");
+        assert_eq!(merged.codec.frame_ms, 10, "receiving keeps local codec");
+        assert_eq!(merged.rtt_us, 42_000, "missing local RTT falls back to peer");
+        assert_eq!(merged.bitrate_bps, 144_000);
+
+        // A stale/missing peer report leaves local playout metrics untouched.
+        let stale = effective_stats(local, None, false);
+        assert_eq!(stale.buffer_level_us, 80_000);
+        assert_eq!(stale.underruns, 2);
+        assert_eq!(stale.rtt_us, 0);
+    }
+
+    #[test]
+    fn missing_sending_feedback_does_not_show_fake_playout_zeros() {
+        let local = stats(1, 12_000, 0, 120_000, 20, 0, 0);
+        assert!(!peer_metrics_available(true, true, false));
+        assert!(peer_metrics_available(true, true, true));
+        assert!(peer_metrics_available(true, false, false));
+        assert!(!peer_metrics_available(false, false, true));
+        let fallback = effective_stats(local, None, true);
+        assert_eq!(fallback.rtt_us, 12_000);
+        assert_eq!(fallback.bitrate_bps, 120_000);
+    }
+
+    #[test]
+    fn frame_length_and_buffer_frames_are_per_stream() {
+        assert_eq!(effective_frame_ms(false, 10, 20), 0);
+        assert_eq!(effective_frame_ms(true, 10, 20), 10);
+        assert_eq!(effective_frame_ms(true, 0, 20), 20);
+        assert_eq!(effective_frame_ms(true, 0, 0), 0);
+        assert_eq!(buffer_frames(90_000, 10), Some(9));
+        assert_eq!(buffer_frames(80_000, 20), Some(4));
+        assert_eq!(buffer_frames(0, 20), Some(0));
+        assert_eq!(buffer_frames(90_000, 0), None);
+        // Unknown frame length stays unknown instead of guessing 20 ms.
+        let frame = effective_frame_ms(true, 0, 0);
+        assert_eq!(buffer_frames(90_000, frame), None);
     }
 
     #[test]

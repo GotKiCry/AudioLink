@@ -1,8 +1,10 @@
 import { expect, open, test } from "nsh/test";
 import { Core } from "audiolink-nsh-bridge";
+import { peerMetricValues } from "./src/peerMetrics";
 import { fitPlacement, parseSavedPlacement } from "./src/windowState";
 
 type Snapshot = ReturnType<typeof Core.snapshot>;
+type Peer = Snapshot["peers"][number];
 
 async function waitSnapshot(
   check: (snapshot: Snapshot) => boolean,
@@ -31,7 +33,9 @@ test("desktop console renders the real core state and toggles broadcast", async 
   await app.waitFor(`text:ID ${snapshot.nodeIdShort}`);
   expect(app.texts()).toContain("系统声音");
   expect(app.texts()).toContain("尚未连接设备");
-  expect(app.texts()).toContain("尚无活动流");
+  // The old single-stream 4-cell header is gone; per-device rows own telemetry.
+  expect(app.texts()).not.toContain("网络往返");
+  expect(app.texts()).not.toContain("缓冲水位");
 
   // Start from a known paused state (service state is shared across cases).
   if (Core.snapshot().broadcasting) {
@@ -50,6 +54,621 @@ test("desktop console renders the real core state and toggles broadcast", async 
   await waitSnapshot((next) => !next.broadcasting);
   await app.waitFor("text:开始广播");
   expect(app.texts()).toContain("未在广播");
+});
+
+test("per-device metric formatting uses each peer's own readings and dashes for missing", () => {
+  const peerA = {
+    streaming: true,
+    sending: true,
+    frameMs: 10,
+    metricsAvailable: true,
+    bufferFrames: 9,
+    rttUs: 12_000,
+    jitterP95Us: 3_000,
+    lossPctX100: 150,
+    bitrateBps: 128_000,
+    bufferLevelUs: 90_000,
+    underruns: 3,
+    plcCount: 2,
+    lateDrops: 1,
+    e2eLatencyUs: 35_000,
+  };
+  const peerB = {
+    streaming: true,
+    sending: false,
+    frameMs: 20,
+    metricsAvailable: true,
+    bufferFrames: 4,
+    rttUs: 45_000,
+    jitterP95Us: 6_000,
+    lossPctX100: 0,
+    bitrateBps: 160_000,
+    bufferLevelUs: 80_000,
+    underruns: 0,
+    plcCount: 0,
+    lateDrops: 0,
+    e2eLatencyUs: 52_000,
+  };
+  const a = peerMetricValues(peerA);
+  const b = peerMetricValues(peerB);
+  expect(a.rtt).toBe("12.0 ms");
+  expect(b.rtt).toBe("45.0 ms");
+  expect(a.loss).toBe("1.50%");
+  expect(b.loss).toBe("0.00%");
+  expect(a.bufferFrames).toBe(9);
+  expect(b.bufferFrames).toBe(4);
+  expect(a.underruns).toBe("3");
+  expect(b.underruns).toBe("0");
+  expect(a.bitrate).toBe("128 kbps");
+  expect(b.bitrate).toBe("160 kbps");
+  expect(a.frameLength).toBe("10 ms");
+  expect(b.frameLength).toBe("20 ms");
+  expect(a.rtt).not.toBe(b.rtt);
+  expect(a.loss).not.toBe(b.loss);
+  expect(a.bufferFrames).not.toBe(b.bufferFrames);
+  expect(a.underruns).not.toBe(b.underruns);
+
+  // No stream: every metric placeholder is a dash, never a fabricated zero.
+  const idle = peerMetricValues({
+    ...peerA,
+    streaming: false,
+    metricsAvailable: false,
+    rttUs: 0,
+    bitrateBps: 0,
+    bufferFrames: 0,
+    bufferLevelUs: 0,
+    lossPctX100: 0,
+    underruns: 0,
+    plcCount: 0,
+    lateDrops: 0,
+    jitterP95Us: 0,
+    e2eLatencyUs: 0,
+  });
+  expect(idle.rtt).toBe("—");
+  expect(idle.loss).toBe("—");
+  expect(idle.bufferFrames).toBeNull();
+  expect(idle.underruns).toBe("—");
+  expect(idle.bitrate).toBe("—");
+  expect(idle.frameLength).toBe("—");
+  expect(idle.jitterP95).toBe("—");
+  expect(idle.e2e).toBe("—");
+  expect(idle.plc).toBe("—");
+  expect(idle.lateDrops).toBe("—");
+
+  // Sending without fresh peer feedback: local RTT/bitrate stay real, receiver
+  // playout metrics are missing rather than fake zeros.
+  const noFeedback = peerMetricValues({
+    ...peerA,
+    metricsAvailable: false,
+    lossPctX100: 0,
+    bufferFrames: 0,
+    bufferLevelUs: 0,
+    underruns: 0,
+  });
+  expect(noFeedback.rtt).toBe("12.0 ms");
+  expect(noFeedback.bitrate).toBe("128 kbps");
+  expect(noFeedback.loss).toBe("—");
+  expect(noFeedback.bufferFrames).toBeNull();
+  expect(noFeedback.underruns).toBe("—");
+});
+
+function makePeer(
+  identity: Pick<Peer, "idShort" | "idHex" | "name" | "addr">,
+  overrides: Partial<Peer> = {},
+): Peer {
+  return {
+    idShort: identity.idShort,
+    idHex: identity.idHex,
+    name: identity.name,
+    addr: identity.addr,
+    state: "streaming",
+    streaming: true,
+    sending: true,
+    isLoopback: false,
+    negotiatedFrameMs: 0,
+    frameMs: 10,
+    metricsAvailable: true,
+    bufferFrames: 0,
+    rttUs: 0,
+    jitterUs: 0,
+    jitterP95Us: 0,
+    lossPctX100: 0,
+    bitrateBps: 0,
+    bufferLevelUs: 0,
+    underruns: 0,
+    plcCount: 0,
+    lateDrops: 0,
+    e2eLatencyUs: 0,
+    depthDrops: 0,
+    scheduleSlips: 0,
+    queueRejects: 0,
+    streamId: 1,
+    ...overrides,
+  };
+}
+
+function makeSnapshot(peers: Peer[], overrides: Partial<Snapshot> = {}): Snapshot {
+  return {
+    phase: "running",
+    nodeName: "AudioLink · Test PC",
+    nodeIdShort: "NODE0001",
+    nodeIdHex: "NODE0001FFFF0001",
+    platform: "win",
+    listenAddr: "0.0.0.0:58290",
+    lanAddr: "192.168.3.10:58290",
+    protoVersion: "0x0201",
+    codecSummary: "48 kHz · 2 ch · Opus 160 kbps · 20 ms",
+    captureBackend: "wasapi-loopback",
+    playoutBackend: "wasapi-render",
+    captureDevice: "",
+    playoutDevice: "",
+    broadcasting: true,
+    captureActive: true,
+    broadcastTargets: 2,
+    streamingPeers: 2,
+    receiving: false,
+    audioFlowing: true,
+    peers,
+    discovered: [],
+    loopback: {
+      active: false,
+      phase: "off",
+      elapsedMs: 0,
+      peerAddr: "",
+      error: "",
+      lastStopMs: 0,
+      playedFrames: 0,
+      playoutPeak: 0,
+      playoutDevice: "",
+    },
+    // Old primary-stream metrics kept in the bridge for compatibility; the UI
+    // must not render these as global values.
+    metrics: {
+      hasStream: true,
+      peerIdShort: "OLD99999",
+      peerName: "Old primary",
+      rttUs: 99_900,
+      jitterUs: 5_000,
+      jitterP95Us: 7_000,
+      lossPctX100: 999,
+      bitrateBps: 64_000,
+      bufferLevelUs: 123_000,
+      underruns: 77,
+      plcCount: 8,
+      lateDrops: 9,
+      e2eLatencyUs: 200_000,
+      frameMs: 20,
+      channels: 2,
+      streamId: 1,
+    },
+    capture: {
+      frames: 0,
+      packets: 0,
+      peak: 0,
+      silentPackets: 0,
+      discontinuities: 0,
+      readTimeouts: 0,
+      overruns: 0,
+      gaps: 0,
+      writeErrors: 0,
+      underruns: 0,
+    },
+    playout: {
+      frames: 0,
+      packets: 0,
+      peak: 0,
+      silentPackets: 0,
+      discontinuities: 0,
+      readTimeouts: 0,
+      overruns: 0,
+      gaps: 0,
+      writeErrors: 0,
+      underruns: 0,
+    },
+    error: "",
+    notice: "",
+    updatedUnixMs: Date.now(),
+    shutdownMs: 0,
+    shutdownTimedOut: false,
+    ...overrides,
+  };
+}
+
+function stubCore(snapshot: Snapshot) {
+  // Synchronous value stand-ins: NSH returns a value directly to the call
+  // (function stand-ins would return a Promise, which Core's sync API cannot use).
+  return {
+    "audiolink-nsh-bridge": {
+      "Core.start": null,
+      "Core.snapshot": snapshot,
+      "Core.logClient": null,
+      "Core.updateFeedUrl": "",
+      "Core.e2eConfig": {
+        autoQuitMs: 0,
+        quitAfterSelftest: false,
+        updateMode: "",
+        autostartMode: "",
+        locale: "",
+        openSettings: false,
+      },
+      "Core.settings": {
+        coreDataDir: "C:\\test\\data",
+        logDir: "C:\\test\\logs",
+        coreLogFile: "C:\\test\\logs\\core.log",
+        nshLogFile: "C:\\test\\logs\\app.log",
+        lowLatency: false,
+        lowLatencySource: "default",
+        identityPresent: true,
+        identityIdShort: "NODE0001",
+        updateFeedUrl: "",
+        updateFeedSource: "default",
+      },
+      "Core.logs": {
+        logDir: "C:\\test\\logs",
+        coreLogFile: "C:\\test\\logs\\core.log",
+        nshLogFile: "C:\\test\\logs\\app.log",
+        files: [],
+        maxBytes: 0,
+        rotatedFiles: 0,
+      },
+      "Bridge.protocolConstants": "ALP/2 test constants",
+    },
+  };
+}
+
+test("connected devices show their own RTT, loss, buffer frames and underruns without mixing", async () => {
+  const peerA = makePeer(
+    {
+      idShort: "AAAA1111BBBB2222",
+      idHex: "AAAA1111BBBB2222AAAA1111BBBB2222",
+      name: "客厅音箱",
+      addr: "192.168.3.21:58290",
+    },
+    {
+      streaming: true,
+      sending: true,
+      frameMs: 10,
+      metricsAvailable: true,
+      bufferFrames: 9,
+      bufferLevelUs: 90_000,
+      rttUs: 12_000,
+      jitterP95Us: 3_000,
+      lossPctX100: 150,
+      bitrateBps: 128_000,
+      underruns: 3,
+      plcCount: 2,
+      lateDrops: 1,
+      e2eLatencyUs: 35_000,
+    },
+  );
+  const peerB = makePeer(
+    {
+      idShort: "CCCC3333DDDD4444",
+      idHex: "CCCC3333DDDD4444CCCC3333DDDD4444",
+      name: "书房手机",
+      addr: "192.168.3.42:58290",
+    },
+    {
+      streaming: true,
+      sending: false,
+      state: "streaming",
+      frameMs: 20,
+      negotiatedFrameMs: 20,
+      metricsAvailable: true,
+      bufferFrames: 4,
+      bufferLevelUs: 80_000,
+      rttUs: 45_000,
+      jitterP95Us: 6_000,
+      lossPctX100: 0,
+      bitrateBps: 160_000,
+      underruns: 0,
+      plcCount: 0,
+      lateDrops: 0,
+      e2eLatencyUs: 52_000,
+    },
+  );
+  const peerIdle = makePeer(
+    {
+      idShort: "EEEE5555FFFF6666",
+      idHex: "EEEE5555FFFF6666EEEE5555FFFF6666",
+      name: "卧室平板",
+      addr: "192.168.3.77:58290",
+    },
+    {
+      streaming: false,
+      sending: false,
+      state: "idle",
+      frameMs: 0,
+      metricsAvailable: false,
+      bufferFrames: 0,
+      bufferLevelUs: 0,
+      rttUs: 0,
+      lossPctX100: 0,
+      bitrateBps: 0,
+      underruns: 0,
+      jitterP95Us: 0,
+      e2eLatencyUs: 0,
+      plcCount: 0,
+      lateDrops: 0,
+      streamId: 0,
+    },
+  );
+  const snapshot = makeSnapshot([peerA, peerB, peerIdle]);
+  const app = await open("./App.tsx", {
+    platform: "windows",
+    width: 1100,
+    height: 720,
+    locale: "zh-CN",
+    modules: stubCore(snapshot),
+  });
+
+  await app.waitFor("text:客厅音箱");
+  await app.waitFor("text:书房手机");
+  const texts = app.texts();
+  expect(texts).toContain("延迟");
+  expect(texts).toContain("丢包");
+  expect(texts).toContain("缓冲帧");
+  expect(texts).toContain("欠载");
+
+  // Device info: name, short fingerprint, address, direction, bitrate, frame.
+  expect(
+    texts.some(
+      (text) =>
+        text.includes("AAAA1111BBBB2222 · 192.168.3.21:58290 · 发送 · 码率 128 kbps · 帧长 10 ms"),
+    ),
+  ).toBe(true);
+  expect(
+    texts.some(
+      (text) =>
+        text.includes("CCCC3333DDDD4444 · 192.168.3.42:58290 · 接收 · 码率 160 kbps · 帧长 20 ms"),
+    ),
+  ).toBe(true);
+
+  const rowA = app.accessibility("id:device-AAAA1111BBBB2222");
+  const rowB = app.accessibility("id:device-CCCC3333DDDD4444");
+  const rowIdle = app.accessibility("id:device-EEEE5555FFFF6666");
+  expect(rowA).not.toBeNull();
+  expect(rowB).not.toBeNull();
+  expect(rowIdle).not.toBeNull();
+  expect(rowA!.role).toBe("group");
+
+  // Each peer's accessible summary carries only that peer's metrics.
+  expect(rowA!.name).toContain("客厅音箱");
+  expect(rowA!.name).toContain("延迟 12.0 ms");
+  expect(rowA!.name).toContain("丢包 1.50%");
+  expect(rowA!.name).toContain("缓冲 9 帧 · 90.0 ms");
+  expect(rowA!.name).toContain("欠载 3");
+  expect(rowA!.name).not.toContain("45.0 ms");
+  expect(rowA!.name).not.toContain("0.00%");
+  expect(rowA!.name).not.toContain("4 帧");
+
+  expect(rowB!.name).toContain("书房手机");
+  expect(rowB!.name).toContain("延迟 45.0 ms");
+  expect(rowB!.name).toContain("丢包 0.00%");
+  expect(rowB!.name).toContain("缓冲 4 帧 · 80.0 ms");
+  expect(rowB!.name).toContain("欠载 0");
+  expect(rowB!.name).not.toContain("12.0 ms");
+  expect(rowB!.name).not.toContain("1.50%");
+  expect(rowB!.name).not.toContain("9 帧");
+
+  // Idle peer has no stream: all device readings are honest dashes.
+  expect(rowIdle!.name).toContain("卧室平板");
+  expect(rowIdle!.name).toContain("延迟 —");
+  expect(rowIdle!.name).toContain("丢包 —");
+  expect(rowIdle!.name).toContain("缓冲 —");
+  expect(rowIdle!.name).toContain("欠载 —");
+  expect(rowIdle!.name).not.toContain("0.00%");
+  expect(rowIdle!.name).not.toContain("0 帧");
+
+  // The old primary-stream 4-cell grid is not rendered anywhere.
+  expect(texts).not.toContain("网络往返");
+  expect(texts).not.toContain("缓冲水位");
+  expect(texts).not.toContain("9.99%");
+  expect(texts).not.toContain("123 ms");
+
+  // Desktop metrics sit in one 4-column row without clipping.
+  const rowLayout = app.layout("id:device-AAAA1111BBBB2222");
+  expect(rowLayout).not.toBeNull();
+  expect(rowLayout!.clipped).toBe(false);
+  const rttBox = app.layout("id:peer-metrics-cell-AAAA1111BBBB2222-rtt");
+  const lossBox = app.layout("id:peer-metrics-cell-AAAA1111BBBB2222-loss");
+  const bufferBox = app.layout("id:peer-metrics-cell-AAAA1111BBBB2222-buffer");
+  const underrunBox = app.layout("id:peer-metrics-cell-AAAA1111BBBB2222-underruns");
+  expect(rttBox).not.toBeNull();
+  expect(lossBox).not.toBeNull();
+  expect(bufferBox).not.toBeNull();
+  expect(underrunBox).not.toBeNull();
+  expect(rttBox!.clipped).toBe(false);
+  expect(bufferBox!.clipped).toBe(false);
+  expect(Math.abs(rttBox!.y - bufferBox!.y)).toBeLessThan(1);
+  expect(lossBox!.x).toBeGreaterThan(rttBox!.x);
+  expect(bufferBox!.x).toBeGreaterThan(lossBox!.x);
+  expect(underrunBox!.x).toBeGreaterThan(bufferBox!.x);
+});
+
+test("compact receive view shows the incoming peer's own telemetry in a 2x2 grid", async () => {
+  const incoming = makePeer(
+    {
+      idShort: "CCCC3333DDDD4444",
+      idHex: "CCCC3333DDDD4444CCCC3333DDDD4444",
+      name: "书房手机",
+      addr: "192.168.3.42:58290",
+    },
+    {
+      streaming: true,
+      sending: false,
+      state: "streaming",
+      frameMs: 20,
+      negotiatedFrameMs: 20,
+      metricsAvailable: true,
+      bufferFrames: 4,
+      bufferLevelUs: 80_000,
+      rttUs: 45_000,
+      jitterP95Us: 6_000,
+      lossPctX100: 25,
+      bitrateBps: 160_000,
+      underruns: 1,
+      plcCount: 0,
+      lateDrops: 0,
+      e2eLatencyUs: 52_000,
+    },
+  );
+  const snapshot = makeSnapshot([incoming], {
+    broadcasting: false,
+    broadcastTargets: 0,
+    streamingPeers: 1,
+    receiving: true,
+    audioFlowing: true,
+  });
+  const app = await open("./App.tsx", {
+    platform: "android",
+    width: 390,
+    height: 844,
+    locale: "zh-CN",
+    modules: stubCore(snapshot),
+  });
+
+  await app.waitFor("text:广播");
+  await app.press("text:接收");
+  await app.waitFor("text:书房手机");
+  const texts = app.texts();
+  expect(texts).toContain("延迟");
+  expect(texts).toContain("缓冲帧");
+  expect(texts.some((text) => text.includes("CCCC3333DDDD4444") && text.includes("接收 · 码率 160 kbps · 帧长 20 ms"))).toBe(true);
+
+  const card = app.accessibility("id:receive-device-CCCC3333DDDD4444");
+  expect(card).not.toBeNull();
+  expect(card!.name).toContain("延迟 45.0 ms");
+  expect(card!.name).toContain("丢包 0.25%");
+  expect(card!.name).toContain("缓冲 4 帧 · 80.0 ms");
+  expect(card!.name).toContain("欠载 1");
+
+  // Phone width: 2 columns x 2 rows, no clipped metric cell.
+  const rttBox = app.layout("id:receive-metrics-cell-CCCC3333DDDD4444-rtt");
+  const lossBox = app.layout("id:receive-metrics-cell-CCCC3333DDDD4444-loss");
+  const bufferBox = app.layout("id:receive-metrics-cell-CCCC3333DDDD4444-buffer");
+  const underrunBox = app.layout("id:receive-metrics-cell-CCCC3333DDDD4444-underruns");
+  expect(rttBox).not.toBeNull();
+  expect(lossBox).not.toBeNull();
+  expect(bufferBox).not.toBeNull();
+  expect(underrunBox).not.toBeNull();
+  for (const box of [rttBox!, lossBox!, bufferBox!, underrunBox!]) {
+    expect(box.hidden).toBe(false);
+    expect(box.clipped).toBe(false);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+  }
+  expect(Math.abs(rttBox!.y - lossBox!.y)).toBeLessThan(1);
+  expect(lossBox!.x).toBeGreaterThan(rttBox!.x);
+  expect(bufferBox!.y).toBeGreaterThan(rttBox!.y);
+  expect(Math.abs(bufferBox!.y - underrunBox!.y)).toBeLessThan(1);
+  expect(underrunBox!.x).toBeGreaterThan(bufferBox!.x);
+});
+
+test("loopback card shows the loopback peer's own telemetry", async () => {
+  const loopbackPeer = makePeer(
+    {
+      idShort: "9999AAAA8888BBBB",
+      idHex: "9999AAAA8888BBBB9999AAAA8888BBBB",
+      name: "",
+      addr: "127.0.0.1:58291",
+    },
+    {
+      isLoopback: true,
+      streaming: true,
+      sending: true,
+      frameMs: 10,
+      metricsAvailable: true,
+      bufferFrames: 2,
+      bufferLevelUs: 20_000,
+      rttUs: 3_000,
+      jitterP95Us: 1_000,
+      lossPctX100: 0,
+      bitrateBps: 160_000,
+      underruns: 0,
+      e2eLatencyUs: 18_000,
+      plcCount: 0,
+      lateDrops: 0,
+    },
+  );
+  const snapshot = makeSnapshot([loopbackPeer], {
+    broadcastTargets: 0,
+    streamingPeers: 0,
+    receiving: false,
+    loopback: {
+      active: true,
+      phase: "running",
+      elapsedMs: 5_000,
+      peerAddr: "127.0.0.1:58291",
+      error: "",
+      lastStopMs: 0,
+      playedFrames: 4_800,
+      playoutPeak: 0.2,
+      playoutDevice: "Test Output",
+    },
+  });
+  const app = await open("./App.tsx", {
+    platform: "windows",
+    width: 1100,
+    height: 720,
+    locale: "zh-CN",
+    modules: stubCore(snapshot),
+  });
+
+  await app.waitFor("text:本机回环对端");
+  const card = app.accessibility("id:loopback-device-9999AAAA8888BBBB");
+  expect(card).not.toBeNull();
+  expect(card!.name).toContain("延迟 3.00 ms");
+  expect(card!.name).toContain("丢包 0.00%");
+  expect(card!.name).toContain("缓冲 2 帧 · 20.0 ms");
+  expect(card!.name).toContain("欠载 0");
+  // The loopback peer still appears as its own connected-device row too.
+  const row = app.accessibility("id:device-9999AAAA8888BBBB");
+  expect(row).not.toBeNull();
+  expect(row!.name).toContain("本机回环对端");
+  expect(row!.name).toContain("缓冲 2 帧 · 20.0 ms");
+});
+
+test("per-device metrics render in English with the same ownership", async () => {
+  const peer = makePeer(
+    {
+      idShort: "AAAA1111BBBB2222",
+      idHex: "AAAA1111BBBB2222AAAA1111BBBB2222",
+      name: "Living room speaker",
+      addr: "192.168.3.21:58290",
+    },
+    {
+      streaming: true,
+      sending: true,
+      frameMs: 10,
+      metricsAvailable: true,
+      bufferFrames: 9,
+      bufferLevelUs: 90_000,
+      rttUs: 12_000,
+      lossPctX100: 150,
+      bitrateBps: 128_000,
+      underruns: 3,
+    },
+  );
+  const app = await open("./App.tsx", {
+    platform: "windows",
+    width: 1100,
+    height: 720,
+    locale: "en-US",
+    modules: stubCore(makeSnapshot([peer])),
+  });
+  await app.waitFor("text:Living room speaker");
+  const texts = app.texts();
+  expect(texts).toContain("Latency");
+  expect(texts).toContain("Packet loss");
+  expect(texts).toContain("Buffer");
+  expect(texts).toContain("Underruns");
+  expect(texts.some((text) => text.includes("Sending · Bitrate 128 kbps · Frame 10 ms"))).toBe(true);
+  const row = app.accessibility("id:device-AAAA1111BBBB2222");
+  expect(row).not.toBeNull();
+  expect(row!.name).toContain("latency 12.0 ms");
+  expect(row!.name).toContain("loss 1.50%");
+  expect(row!.name).toContain("buffer 9 frames · 90.0 ms");
+  expect(row!.name).toContain("underruns 3");
 });
 
 test("compact phone layout switches between broadcast and receive with honest empties", async () => {

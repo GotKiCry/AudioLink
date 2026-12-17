@@ -35,12 +35,14 @@ import { isWideWidth, type } from "./src/design";
 import {
   formatFrames,
   formatSeconds,
-  kbpsFromBps,
-  msFromUs,
-  percentFromX100,
   ribbonLevel,
 } from "./src/format";
 import { SignalRibbon } from "./src/ui/SignalRibbon";
+import {
+  PeerMetricsBlock,
+  peerMetaText,
+  peerSummaryText,
+} from "./src/ui/PeerMetrics";
 import {
   WINDOW_STATE_KEY,
   fitPlacement,
@@ -49,6 +51,7 @@ import {
 import trayIcon from "./assets/tray.svg";
 
 type ViewId = "broadcast" | "receive" | "settings";
+type PeerDisplay = ReturnType<typeof Core.snapshot>["peers"][number];
 type LocalePref = "system" | "zh-CN" | "en";
 type UpdatePhase =
   | "idle"
@@ -517,54 +520,13 @@ function App() {
   const peerName = (peer: { name: string; addr: string; isLoopback: boolean }) =>
     peer.isLoopback ? t("devices.loopback_name") : peer.name || peer.addr;
 
-  const metrics = computed(() => {
-    const m = snapshot().metrics;
-    if (!m.hasStream) {
-      return [
-        { id: "rtt", label: t("metric.rtt"), value: "—" },
-        { id: "loss", label: t("metric.loss"), value: "—" },
-        { id: "buffer", label: t("metric.buffer"), value: "—" },
-        { id: "underruns", label: t("metric.underruns"), value: "—" },
-      ];
-    }
-    return [
-      {
-        id: "rtt",
-        label: t("metric.rtt"),
-        value: msFromUs(m.rttUs),
-      },
-      {
-        id: "loss",
-        label: t("metric.loss"),
-        value: percentFromX100(m.lossPctX100),
-      },
-      {
-        id: "buffer",
-        label: t("metric.buffer"),
-        value: msFromUs(m.bufferLevelUs),
-      },
-      {
-        id: "underruns",
-        label: t("metric.underruns"),
-        value: `${m.underruns}`,
-      },
-    ];
-  });
-
-  const metricDetail = computed(() => {
-    const s = snapshot();
-    const m = s.metrics;
-    if (!m.hasStream) return t("metric.empty");
-    const name = m.peerName || t("devices.loopback_name");
-    return `${t("metric.peer", { name })} · ${t("metric.meta", {
-      bitrate: kbpsFromBps(m.bitrateBps),
-      frame: `${m.frameMs}`,
-    })}`;
-  });
-
   const incomingPeers = computed(() =>
     snapshot()
       .peers.filter((peer) => peer.streaming && !peer.sending && !peer.isLoopback),
+  );
+
+  const loopbackPeers = computed(() =>
+    snapshot().peers.filter((peer) => peer.isLoopback),
   );
 
   const ribbonLabel = computed(() =>
@@ -621,32 +583,10 @@ function App() {
     </View>
   );
 
-  const metricGrid = (
-    <View class="gap-2">
-      <View class="grid grid-cols-2 md:grid-cols-4 gap-px overflow-hidden rounded-(--radius-card) bg-border">
-        <Each of={metrics()} key={(m) => m.id}>
-          {(m) => (
-            <View class="bg-card gap-1 p-4">
-              <Text class="text-muted-foreground" style={type("footnote")}>
-                {m().label}
-              </Text>
-              <Text class="text-foreground tabular-nums font-semibold" style={type("title2")}>
-                {m().value}
-              </Text>
-            </View>
-          )}
-        </Each>
-      </View>
-      <Text class="text-muted-foreground" style={type("footnote")}>
-        {metricDetail()}
-      </Text>
-    </View>
-  );
-
   const deviceList = (
     <View class="gap-2">
       <View class="flex-row items-center justify-between">
-        <Text class="text-foreground font-semibold" style={type("title3")}>
+        <Text class="text-foreground font-semibold" role="header" style={type("title3")}>
           {t("devices.title")}
         </Text>
         <Text class="text-muted-foreground tabular-nums" style={type("callout")}>
@@ -666,64 +606,70 @@ function App() {
           </View>
         }
       >
-        <View class="overflow-hidden rounded-(--radius-card) bg-card">
+        <View class="overflow-hidden rounded-(--radius-card) bg-card" role="list">
           <Each of={snapshot().peers} key={(peer) => peer.idHex}>
             {(peer) => (
-              <View class="flex-row items-center gap-3 border-b border-border px-4 py-3 last:border-b-0 md:py-2">
-                <View class="flex-1 min-w-0 gap-0.5">
-                  <View class="flex-row items-center gap-2">
+              <View
+                class="gap-2 border-b border-border px-4 py-3 last:border-b-0"
+                role="group"
+                testID={`device-${peer().idShort}`}
+                accessibilityLabel={peerSummaryText(
+                  peer() as PeerDisplay,
+                  peerName(peer()),
+                )}
+              >
+                <View class="flex-row items-center gap-3">
+                  <View class="flex-1 min-w-0 gap-0.5">
                     <Text class="text-foreground font-semibold" style={type("body")}>
                       {peerName(peer())}
                     </Text>
-                    <If when={peer().isLoopback}>
-                      <Text class="text-muted-foreground" style={type("footnote")}>
-                        {peer().addr}
-                      </Text>
+                    <Text class="text-muted-foreground tabular-nums" style={type("footnote")}>
+                      {peerMetaText(peer() as PeerDisplay)}
+                    </Text>
+                  </View>
+                  <View class="flex-row items-center gap-2">
+                    <View
+                      class="size-2 rounded-full"
+                      classList={{
+                        "bg-signal": peer().streaming,
+                        "bg-danger": peer().state === "failed",
+                        "bg-muted-foreground":
+                          !peer().streaming && peer().state !== "failed",
+                      }}
+                    />
+                    <Text
+                      style={type("footnote")}
+                      classList={{
+                        "text-signal": peer().streaming,
+                        "text-danger": peer().state === "failed",
+                        "text-warn":
+                          peer().state === "degraded" ||
+                          peer().state === "reconnecting",
+                        "text-muted-foreground":
+                          !peer().streaming &&
+                          peer().state !== "failed" &&
+                          peer().state !== "degraded" &&
+                          peer().state !== "reconnecting",
+                      }}
+                    >
+                      {peerStateText(peer().state, peer().streaming)}
+                    </Text>
+                    <If when={!peer().isLoopback}>
+                      <Button
+                        onPress={() => {
+                          Core.disconnect(peer().idHex);
+                          snapshot.set(Core.snapshot());
+                        }}
+                        class={`${rowButton} rounded-[8px]`}
+                      >
+                        <Text class="text-foreground" style={type("footnote")}>
+                          {t("devices.disconnect")}
+                        </Text>
+                      </Button>
                     </If>
                   </View>
-                  <Text class="text-muted-foreground" style={type("footnote")}>
-                    {`${peer().idShort} · ${peer().addr}${peer().streaming ? ` · ${kbpsFromBps(peer().bitrateBps)}` : ""}`}
-                  </Text>
                 </View>
-                <View class="flex-row items-center gap-2">
-                  <View
-                    class="size-2 rounded-full"
-                    classList={{
-                      "bg-signal": peer().streaming,
-                      "bg-danger": peer().state === "failed",
-                      "bg-muted-foreground":
-                        !peer().streaming && peer().state !== "failed",
-                    }}
-                  />
-                  <Text
-                    style={type("footnote")}
-                    classList={{
-                      "text-signal": peer().streaming,
-                      "text-danger": peer().state === "failed",
-                      "text-warn": peer().state === "degraded" || peer().state === "reconnecting",
-                      "text-muted-foreground":
-                        !peer().streaming &&
-                        peer().state !== "failed" &&
-                        peer().state !== "degraded" &&
-                        peer().state !== "reconnecting",
-                    }}
-                  >
-                    {peerStateText(peer().state, peer().streaming)}
-                  </Text>
-                  <If when={!peer().isLoopback}>
-                    <Button
-                      onPress={() => {
-                        Core.disconnect(peer().idHex);
-                        snapshot.set(Core.snapshot());
-                      }}
-                      class={`${rowButton} rounded-[8px]`}
-                    >
-                      <Text class="text-foreground" style={type("footnote")}>
-                        {t("devices.disconnect")}
-                      </Text>
-                    </Button>
-                  </If>
-                </View>
+                <PeerMetricsBlock peer={peer() as PeerDisplay} />
               </View>
             )}
           </Each>
@@ -867,6 +813,27 @@ function App() {
             </Text>
           </Button>
         </View>
+        <Each of={loopbackPeers()} key={(peer) => peer.idHex}>
+          {(peer) => (
+            <View
+              class="gap-2 border-t border-border pt-3"
+              role="group"
+              testID={`loopback-device-${peer().idShort}`}
+              accessibilityLabel={peerSummaryText(
+                peer() as PeerDisplay,
+                peerName(peer()),
+              )}
+            >
+              <Text class="text-muted-foreground tabular-nums" style={type("footnote")}>
+                {peerMetaText(peer() as PeerDisplay)}
+              </Text>
+              <PeerMetricsBlock
+                peer={peer() as PeerDisplay}
+                idPrefix="loopback-metrics"
+              />
+            </View>
+          )}
+        </Each>
       </View>
     </View>
   );
@@ -935,7 +902,6 @@ function App() {
         </Button>
       </If>
 
-      {metricGrid}
       {deviceList}
       {loopbackSection}
       {discoveredList}
@@ -1003,24 +969,37 @@ function App() {
             </View>
           }
         >
-          <Each of={incomingPeers()} key={(peer) => peer.idHex}>
-            {(peer) => (
-              <View class="flex-row items-center gap-3">
-                <View class="size-2 rounded-full bg-signal" />
-                <View class="flex-1 min-w-0 gap-0.5">
-                  <Text class="text-foreground font-semibold" style={type("body")}>
-                    {peer().name || peer().addr}
-                  </Text>
-                  <Text class="text-muted-foreground" style={type("footnote")}>
-                    {`${peer().addr} · ${peerStateText(peer().state, peer().streaming)} · ${kbpsFromBps(peer().bitrateBps)}`}
-                  </Text>
+          <View class="gap-3">
+            <Each of={incomingPeers()} key={(peer) => peer.idHex}>
+              {(peer) => (
+                <View
+                  class="gap-2"
+                  role="group"
+                  testID={`receive-device-${peer().idShort}`}
+                  accessibilityLabel={peerSummaryText(
+                    peer() as PeerDisplay,
+                    peer().name || peer().addr,
+                  )}
+                >
+                  <View class="flex-row items-center gap-3">
+                    <View class="size-2 rounded-full bg-signal" />
+                    <View class="flex-1 min-w-0 gap-0.5">
+                      <Text class="text-foreground font-semibold" style={type("body")}>
+                        {peer().name || peer().addr}
+                      </Text>
+                      <Text class="text-muted-foreground tabular-nums" style={type("footnote")}>
+                        {peerMetaText(peer() as PeerDisplay)}
+                      </Text>
+                    </View>
+                  </View>
+                  <PeerMetricsBlock
+                    peer={peer() as PeerDisplay}
+                    idPrefix="receive-metrics"
+                  />
                 </View>
-                <Text class="text-signal font-semibold" style={type("footnote")}>
-                  {`${peer().bufferLevelUs > 0 ? msFromUs(peer().bufferLevelUs) : "—"}`}
-                </Text>
-              </View>
-            )}
-          </Each>
+              )}
+            </Each>
+          </View>
         </If>
         <View class="gap-0.5">
           <Text class="text-muted-foreground" style={type("footnote")}>

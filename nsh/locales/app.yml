@@ -84,34 +84,6 @@ action.pause:
   en: Pause broadcast
   zh-CN: 暂停广播
 
-metric.rtt:
-  en: Round trip
-  zh-CN: 网络往返
-
-metric.loss:
-  en: Packet loss
-  zh-CN: 丢包
-
-metric.buffer:
-  en: Buffer level
-  zh-CN: 缓冲水位
-
-metric.underruns:
-  en: Underruns
-  zh-CN: 欠载
-
-metric.empty:
-  en: No active stream
-  zh-CN: 尚无活动流
-
-metric.peer:
-  en: Active stream · %{name}
-  zh-CN: 当前流 · %{name}
-
-metric.meta:
-  en: "%{bitrate} · %{frame} ms frame"
-  zh-CN: "%{bitrate} · %{frame} ms 帧"
-
 devices.title:
   en: Connected devices
   zh-CN: 已连接设备
@@ -159,6 +131,54 @@ devices.state_idle:
 devices.loopback_name:
   en: Local loopback peer
   zh-CN: 本机回环对端
+
+devices.metric_rtt:
+  en: Latency
+  zh-CN: 延迟
+
+devices.metric_loss:
+  en: Packet loss
+  zh-CN: 丢包
+
+devices.metric_buffer:
+  en: Buffer
+  zh-CN: 缓冲帧
+
+devices.metric_underruns:
+  en: Underruns
+  zh-CN: 欠载
+
+devices.metric_buffer_both:
+  en: "%{frames} frames · %{ms}"
+  zh-CN: "%{frames} 帧 · %{ms}"
+
+devices.metric_buffer_frames:
+  en: "%{frames} frames"
+  zh-CN: "%{frames} 帧"
+
+devices.metric_detail:
+  en: "Jitter P95 %{jitter} · E2E %{e2e} · PLC %{plc} · Late drops %{late}"
+  zh-CN: "抖动 P95 %{jitter} · 端到端 %{e2e} · 丢包隐藏 %{plc} · 迟到丢弃 %{late}"
+
+devices.meta_bitrate:
+  en: "Bitrate %{value}"
+  zh-CN: "码率 %{value}"
+
+devices.meta_frame:
+  en: "Frame %{value}"
+  zh-CN: "帧长 %{value}"
+
+devices.direction_send:
+  en: Sending
+  zh-CN: 发送
+
+devices.direction_receive:
+  en: Receiving
+  zh-CN: 接收
+
+a11y.device_summary:
+  en: "%{name}: latency %{rtt}, loss %{loss}, buffer %{buffer}, underruns %{underruns}"
+  zh-CN: "%{name}：延迟 %{rtt}，丢包 %{loss}，缓冲 %{buffer}，欠载 %{underruns}"
 
 discovered.title:
   en: Discovered devices
