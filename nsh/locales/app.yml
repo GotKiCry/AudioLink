@@ -1,0 +1,149 @@
+_version: 2
+
+app.name:
+  en: AudioLink
+  zh-CN: AudioLink
+
+app.prototype:
+  en: Prototype · demo data
+  zh-CN: 原型 · 模拟数据
+
+nav.broadcast:
+  en: Broadcast
+  zh-CN: 广播
+
+nav.receive:
+  en: Receive
+  zh-CN: 接收
+
+nav.activity:
+  en: Activity
+  zh-CN: 活动
+
+nav.settings:
+  en: Settings
+  zh-CN: 设置
+
+node.local:
+  en: Living room PC
+  zh-CN: 客厅电脑
+
+node.localMeta:
+  en: Local host · LAN 192.168.3.10
+  zh-CN: 本机主机 · 192.168.3.10
+
+source.label:
+  en: Source
+  zh-CN: 音源
+
+source.system:
+  en: System audio
+  zh-CN: 系统声音
+
+source.meta:
+  en: 48 kHz · Stereo · Opus 160 kbps
+  zh-CN: 48 kHz · 立体声 · Opus 160 kbps
+
+status.live:
+  en: Broadcasting to %{count} devices
+  zh-CN: 正在广播给 %{count} 台设备
+
+status.paused:
+  en: Paused · connections kept
+  zh-CN: 已暂停 · 连接保持
+
+status.receiving:
+  en: Receiving from %{name}
+  zh-CN: 正在接收 %{name}
+
+status.waiting:
+  en: Waiting for a host on your network
+  zh-CN: 等待局域网主机推流
+
+action.pause:
+  en: Pause broadcast
+  zh-CN: 暂停广播
+
+action.start:
+  en: Start broadcast
+  zh-CN: 开始广播
+
+action.receive:
+  en: Preview receiving
+  zh-CN: 模拟接收客厅电脑
+
+action.stopReceive:
+  en: Stop receiving
+  zh-CN: 停止接收
+
+metric.rtt:
+  en: Round trip
+  zh-CN: 网络往返
+
+metric.loss:
+  en: Packet loss
+  zh-CN: 丢包
+
+metric.buffer:
+  en: Buffer level
+  zh-CN: 缓冲水位
+
+metric.underruns:
+  en: Underruns
+  zh-CN: 欠载
+
+devices.title:
+  en: Connected devices
+  zh-CN: 已连接设备
+
+devices.count:
+  en: "%{count} devices"
+  zh-CN: "%{count} 台"
+
+devices.listening:
+  en: Receiving
+  zh-CN: 正在接收
+
+devices.offline:
+  en: Offline
+  zh-CN: 未连接
+
+devices.paused:
+  en: Connected · paused
+  zh-CN: 已连接 · 暂停
+
+receive.emptyTitle:
+  en: No active stream
+  zh-CN: 暂无音频流
+
+receive.emptyBody:
+  en: When a host on the same network starts broadcasting, it appears here. You can connect without a pairing code.
+  zh-CN: 同一局域网内的主机开始广播后会显示在这里，无需配对码即可连接。
+
+a11y.ribbon:
+  en: Audio level ribbon, demo data
+  zh-CN: 音频电平声纹带，演示数据
+
+a11y.tabs:
+  en: Main navigation
+  zh-CN: 主导航
+
+footer.demo:
+  en: M0 prototype. The audio pipeline is not connected; metrics and devices are demo data.
+  zh-CN: M0 原型，音频链路尚未接入；指标与设备为演示数据。
+
+footer.protocol:
+  en: "From audiolink-types: %{summary}"
+  zh-CN: "协议常量来自 audiolink-types：%{summary}"
+
+device.livingRoom:
+  en: Living room speaker
+  zh-CN: 客厅音箱
+
+device.study:
+  en: Study phone
+  zh-CN: 书房手机
+
+device.bedroom:
+  en: Bedroom tablet
+  zh-CN: 卧室平板

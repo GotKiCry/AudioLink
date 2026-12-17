@@ -1,0 +1,27 @@
+{
+  "name": "AudioLink NSH",
+  "id": "com.gotkicry.audiolink.nsh",
+  "version": "0.1.0",
+  "build": 1,
+  "entry": "App.tsx",
+  "theme": "theme.json",
+  "appearance": "system",
+  "singleInstance": true,
+  "dependencies": {
+    "audiolink-nsh-bridge": {
+      "path": "ext/audiolink-nsh-bridge"
+    }
+  },
+  "window": {
+    "title": "AudioLink",
+    "defaultSize": { "width": 1100, "height": 720 },
+    "minSize": { "width": 860, "height": 600 },
+    "titleBar": { "style": "hidden", "height": 40 }
+  },
+  "android": {
+    "targetSdk": 36,
+    "minSdk": 26,
+    "allowBackup": false,
+    "permissions": ["ACCESS_WIFI_STATE", "CHANGE_WIFI_MULTICAST_STATE"]
+  }
+}

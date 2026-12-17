@@ -1,0 +1,13 @@
+[package]
+name = "audiolink-nsh-bridge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = "0.10.0"
+# Reuses the real AudioLink wire-contract crate (zero default dependencies).
+# This is the first proof that an existing core crate links into an NSH nshm.
+audiolink-types = { path = "../../../core/crates/audiolink-types" }
