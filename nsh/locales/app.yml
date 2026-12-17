@@ -821,8 +821,8 @@ settings.title:
   zh-CN: "设置"
 
 settings.subtitle:
-  en: "Tray, startup, language, updates, logs and legacy data."
-  zh-CN: "托盘、开机启动、语言、更新、日志与旧版数据。"
+  en: "Tray, startup, language, updates, logs and NSH data."
+  zh-CN: "托盘、开机启动、语言、更新、日志与 NSH 数据。"
 
 settings.general_title:
   en: "General"
@@ -872,10 +872,6 @@ settings.low_latency_source_nsh:
   en: "Saved in NSH settings"
   zh-CN: "来自 NSH 设置"
 
-settings.low_latency_source_legacy:
-  en: "Imported from the old Tauri settings (read-only), not yet changed here"
-  zh-CN: "已按旧 Tauri 设置（只读）继承，尚未在 NSH 中修改"
-
 settings.low_latency_source_default:
   en: "Default (standard 20 ms frames)"
   zh-CN: "默认值（标准 20 ms 帧）"
@@ -901,8 +897,8 @@ settings.language_en:
   zh-CN: "English"
 
 settings.data_title:
-  en: "Data and compatibility with the classic desktop app"
-  zh-CN: "数据目录与旧版桌面端共存"
+  en: "Data"
+  zh-CN: "数据目录"
 
 settings.data_core_dir:
   en: "NSH data: %{path}"
@@ -912,53 +908,9 @@ settings.data_log_dir:
   en: "Log directory: %{path}"
   zh-CN: "日志目录：%{path}"
 
-settings.legacy_found:
-  en: "Classic Tauri data found at %{path} (read-only)"
-  zh-CN: "发现旧 Tauri 数据：%{path}（只读，不会被修改）"
-
-settings.legacy_missing:
-  en: "No classic Tauri data at %{path}"
-  zh-CN: "未发现旧 Tauri 数据：%{path}"
-
-settings.legacy_detail:
-  en: "Settings: %{settings} · Identity: %{identity}"
-  zh-CN: "设置文件：%{settings} · 身份文件：%{identity}"
-
-settings.legacy_yes:
-  en: "present"
-  zh-CN: "存在"
-
-settings.legacy_no:
-  en: "none"
-  zh-CN: "无"
-
-settings.legacy_identity_nsh:
+settings.data_identity:
   en: "NSH identity: %{id}"
   zh-CN: "NSH 身份：%{id}"
-
-settings.legacy_identity_old:
-  en: "Classic identity: %{id}"
-  zh-CN: "旧版身份：%{id}"
-
-settings.import_legacy:
-  en: "Copy classic identity into NSH"
-  zh-CN: "导入旧版身份到 NSH"
-
-settings.import_confirm_title:
-  en: "Copy the classic identity? The old app's files are only read. Any existing NSH identity is backed up as identity.bak-* inside the NSH directory before replacing. Restart the app afterwards."
-  zh-CN: "复制旧版身份？只会读取旧应用文件；如 NSH 已有身份，会先备份为 NSH 目录下的 identity.bak-* 再替换。导入后需要重启应用生效。"
-
-settings.import_confirm:
-  en: "Copy identity"
-  zh-CN: "确认导入"
-
-settings.import_cancel:
-  en: "Cancel"
-  zh-CN: "取消"
-
-settings.import_done:
-  en: "Imported identity %{id}; restart the app to use it."
-  zh-CN: "已导入身份 %{id}；重启应用后生效。"
 
 settings.logs_title:
   en: "Logs"

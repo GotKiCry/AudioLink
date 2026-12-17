@@ -225,8 +225,8 @@ pub struct CoreSnapshot {
     pub shutdown_timed_out: bool,
 }
 
-/// Settings, data-directory and legacy-compatibility snapshot for the
-/// Windows shell's settings screen.
+/// Settings, data-directory and identity snapshot for the Windows shell's
+/// settings screen.
 #[derive(Debug, Clone, Default, PartialEq, JsObject, Serialize)]
 pub struct SettingsSnapshot {
     /// NSH core data directory (identity, loopback peer, bridge settings).
@@ -239,39 +239,16 @@ pub struct SettingsSnapshot {
     pub nsh_log_file: String,
     /// Effective low-latency setting for the next engine start.
     pub low_latency: bool,
-    /// Where `low_latency` came from: `nsh-settings`, `legacy-tauri-import` or `default`.
+    /// Where `low_latency` came from: `nsh-settings` or `default`.
     pub low_latency_source: String,
-    /// Old Tauri data directory (read-only).
-    pub legacy_dir: String,
-    /// Whether the old Tauri data directory exists.
-    pub legacy_exists: bool,
-    /// Whether the old Tauri `settings.json` exists.
-    pub legacy_has_settings: bool,
-    /// Whether the old Tauri identity (`cert.pem` + `key.pem`) exists.
-    pub legacy_has_identity: bool,
-    /// Old Tauri `lowLatency` value when the file declares one.
-    pub legacy_low_latency: bool,
     /// Whether the NSH core directory already has an identity pair.
     pub identity_present: bool,
     /// Short fingerprint of the NSH identity, empty when absent/invalid.
     pub identity_id_short: String,
-    /// Short fingerprint of the legacy Tauri identity, empty when absent/invalid.
-    pub legacy_identity_id_short: String,
     /// Update feed manifest URL currently used by the shell.
     pub update_feed_url: String,
     /// Where the update feed URL came from: `env` or `default`.
     pub update_feed_source: String,
-}
-
-/// Result of copying the old Tauri identity into the NSH data directory.
-#[derive(Debug, Clone, Default, PartialEq, JsObject, Serialize)]
-pub struct LegacyImportResult {
-    /// Whether the copy succeeded.
-    pub ok: bool,
-    /// Human-readable outcome or refusal reason.
-    pub message: String,
-    /// Fingerprint of the imported identity.
-    pub identity_id_short: String,
 }
 
 /// Result of an explicit engine shutdown request.

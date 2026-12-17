@@ -18,9 +18,9 @@ mod settings;
 use nsh_core::prelude::*;
 
 pub use model::{
-    ActionResult, CoreSnapshot, DiscoveredSnapshot, E2eConfig, LegacyImportResult,
-    LogExportResult, LogFileEntry, LogInfo, LoopbackSnapshot, MeterSnapshot, MetricsSnapshot,
-    PeerSnapshot, SettingsSnapshot, ShutdownResult,
+    ActionResult, CoreSnapshot, DiscoveredSnapshot, E2eConfig, LogExportResult, LogFileEntry,
+    LogInfo, LoopbackSnapshot, MeterSnapshot, MetricsSnapshot, PeerSnapshot, SettingsSnapshot,
+    ShutdownResult,
 };
 
 /// Values exposed to TSX from the existing AudioLink Rust core.
@@ -99,7 +99,7 @@ impl Core {
         service::shutdown(grace_ms)
     }
 
-    /// Settings, data directories and legacy Tauri compatibility snapshot.
+    /// Settings, data directory and NSH identity snapshot.
     pub fn settings() -> SettingsSnapshot {
         settings::settings_snapshot()
     }
@@ -117,15 +117,6 @@ impl Core {
             Err(error) => rollog::error("settings", &format!("set low latency failed: {error}")),
         }
         settings::settings_snapshot()
-    }
-
-    /// Copies the old Tauri identity into the NSH data directory (user action).
-    pub fn import_legacy_identity() -> LegacyImportResult {
-        let result = settings::import_legacy_identity();
-        if !result.ok {
-            rollog::warn("migration", &result.message);
-        }
-        result
     }
 
     /// Log directory and file summary.

@@ -14,7 +14,7 @@
   - Windows 11/JDK 17/JNA 5.19.1 的 JNA 微基准（代理，非 Android 真机实测）：JNA 标量调用均值 **307.7 ns**（Rust 直接调用基线 0.88 ns，JNA 边界约 +307 ns）；3840 B / 7680 B 的 `byte[]` JNA 参数映射均值 **1.57 µs / 2.20 µs**；**从 Rust 原生线程回调 Java 的 JNA callback 均值约 36.4 µs/次**，且 5 次回调产生 5 个新 Java 线程 id/名称（`Thread-2000…2004`）——JNA 在原生线程回调时按次 attach/detach Java 线程；模拟 `FfiPcmFeed` 完整回调（拷贝 + `ByteBuffer` 解码 + ring 写入）10 ms 帧均值 **36.6 µs**、20 ms 帧 36.3 µs。对应 10 ms 帧预算约 0.37% 单核 CPU、36 µs 延迟开销；Rust 侧 `pcm_bytes` 0.76 µs/10 ms，Kotlin 侧解码+ring 纯 JVM 约 0.12 µs/10 ms。**这是当前边界最大的一项开销，但占比仍小；Android 真机是否同样按次 attach 未直接测量（列入未验）**。
   - 在当前 UniFFI 路径内可做的低风险替代优化（见 §8）：若真机 profiling 证实 native-thread JNA attach 代价明显，优先做“保留现有 cdylib + 局部 JNI/回调优化”而非整体改 nshm；另外可减少 PCM 每帧分配/拷贝、把 host 轮询改为事件/差量推送、保留 AAR 瘦身方向。
 - **对 M5 的影响：保持 UniFFI 后 M5 可安全下线旧 Compose UI 与 `desktop/`，无需改 `AudioLinkService`/音频/FFI 契约；M5 可顺带补齐 NSH AAR 许可合规、release/R8 与 AAR 瘦身评估；并按 Owner 2026-12-17 追加要求移除 PC NSH 壳对旧配置/身份的兼容与导入逻辑。**
-- **Owner 2026-12-17 追加口径：NSH 不需要兼容旧配置（旧 Tauri 配置/身份）。** 后续 PC NSH 壳要移除兼容旧配置的文案、设置入口与只读兼容/身份导入逻辑；NSH 仅使用自己的新配置目录与身份流程。本条为后续 M5/PC 壳改动约束，M4 本阶段不改 PC 代码、不影响本次探针/基准测量。
+- **Owner 2026-12-17 追加口径：NSH 不需要兼容旧配置（旧 Tauri 配置/身份）。** 后续 PC NSH 壳要移除兼容旧配置的文案、设置入口与只读兼容/身份导入逻辑；NSH 仅使用自己的新配置目录与身份流程。本条为后续 M5/PC 壳改动约束；后续提交已按此移除（见 `docs/82-nsh-migration-m3.md` 顶部 2026-12-17 补充块与 §10 第 5 项），M4 探测/基准代码未受影响。
 
 ## 1. 问题与范围
 
@@ -238,7 +238,7 @@ AudioLinkService (Kotlin, FGS 4 类型) ──► UniFFI/JNA ──► libaudiol
 2. **M5 文档收口**：把 `docs/81` §8 的 `libnsh.so` 剥离说明按本报告 §5.1 更正（AAR 带符号 84.1 MB → APK 剥离后 53.7 MB）；在迁移总览中把 M4 标注为“评估完成，保持 UniFFI（有触发条件再评估）”；更新 `nsh/README.md` 索引。
 3. **M5 产物/合规收尾**：补 `docs/compliance/` 对 NSH AAR/QuickJS 等的声明；若 M5 有空再做 AAR 精简构建/features 裁剪；保留 release/R8 与双 ABI 真机回归清单（本报告 §5.5 release 产出可作为起点）。
 4. **M5 不夹带**：不在 M5 中做 nshm 直连/自定义 AAR/JNI 整体重写；若未来真机 profiling 触发 §7.2 条件，单独立项做 hybrid 原型。
-5. **PC NSH 壳不兼容旧配置（Owner 2026-12-17 追加要求）**：后续 PC NSH 壳要移除兼容旧配置的文案、设置入口与只读兼容/身份导入逻辑（M3 现行实现中涉及 `nsh/ext/audiolink-nsh-bridge/src/{paths.rs,settings.rs}` 的旧 Tauri `settings.json` 只读继承/旧身份导入，以及 `nsh/App.tsx` 设置页与 `nsh/locales/app.yml` 对应文案/入口）；NSH 仅使用自己的新配置目录（如 `%APPDATA%\com.gotkicry.audiolink.nsh`）与自己的身份生成/流程，不读取、不导入旧 Tauri 目录。当前 M4 不修改 PC 代码，不影响本次探针测量。
+5. **PC NSH 壳不兼容旧配置（Owner 2026-12-17 追加要求；已落地）**：后续 PC NSH 壳已移除兼容旧配置的文案、设置入口与只读兼容/身份导入逻辑（`nsh/ext/audiolink-nsh-bridge/src/{paths.rs,settings.rs,model.rs,lib.rs,rollog.rs}` 的旧 Tauri `settings.json` 只读继承/旧身份导入/旧目录探测快照字段，以及 `nsh/App.tsx`、`nsh/locales/app.yml`、`nsh/README.md` 与对应测试）；NSH 仅使用自己的新配置目录（`%APPDATA%\com.gotkicry.audiolink.nsh`）与自己的身份生成/流程，不读取、不导入旧 Tauri 目录。移除细节与复验记录见 `docs/82-nsh-migration-m3.md` 顶部 2026-12-17 补充块。
 
 ## 11. 证据索引（`target/evidence/nsh-m4/`，gitignored）
 

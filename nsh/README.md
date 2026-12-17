@@ -9,6 +9,7 @@ gates, `desktop/`, `android/`, and `core/` stay untouched.
 - M2 Android NshView embedding + host channel report: [`docs/81-nsh-migration-m2.md`](../docs/81-nsh-migration-m2.md)
 - M3 Windows productization report (tray/update/installer/a11y): [`docs/82-nsh-migration-m3.md`](../docs/82-nsh-migration-m3.md)
 - M4 Android engine in-process evaluation report (keep UniFFI/JNA): [`docs/83-nsh-migration-m4.md`](../docs/83-nsh-migration-m4.md)
+- PC NSH legacy-config compatibility removal (Owner 2026-12-17): see the addendum at the top of [`docs/82-nsh-migration-m3.md`](../docs/82-nsh-migration-m3.md); NSH now uses only its own data directory and identity flow.
 
 ## M4: Android engine in-process evaluation (no production path switch)
 
@@ -63,13 +64,13 @@ installed product, while keeping the independent app id/display name
   folder` and `Export logs` actions (export writes a combined text bundle to
   `Documents\AudioLink NSH Logs` by default; `AUDIOLINK_NSH_EXPORT_DIR`
   overrides).
-- **Legacy data compatibility**: NSH keeps its own data directory. It reads
-  the classic Tauri `%APPDATA%\com.gotkicry.audiolink\settings.json` read-only
-  to seed `lowLatency` while NSH has no settings file yet; importing the old
-  identity (`identity\cert.pem` + `key.pem`) is an explicit, validated
-  Settings action that backs up an existing NSH identity as `identity.bak-*`
-  and never writes to the classic directory. ALP/2 and ports 58290/58280 stay
-  unchanged (port fallback notice remains when the classic app is running).
+- **Own data directory only**: NSH keeps its own data directory
+  (`%APPDATA%\com.gotkicry.audiolink.nsh\core`) for settings and identity.
+  The classic Tauri directory is never read, imported or written by NSH
+  (owner decision 2026-12-17: no legacy config compatibility). When NSH has
+  no identity yet, the engine creates a new one in its own directory.
+  ALP/2 and ports 58290/58280 stay unchanged (port fallback notice remains
+  when another AudioLink instance is already using the default port).
 - **Updates**: official `nsh/updater` (Ed25519 signed manifest + SHA-256/size
   verification + in-place replace and restart). `nsh.json` uses
   `updater.source = "runtime"` with a **development test public key**; the
@@ -86,14 +87,13 @@ installed product, while keeping the independent app id/display name
   signing certificate on the build machine).
 - **Settings screen** (`设置`): tray behaviour, launch at login, low latency
   (next engine start), language (`Follow system` / `简体中文` / `English`),
-  data directories and legacy compatibility, log actions, software update.
+  NSH data directories/identity, log actions, software update.
 
 New optional environment variables (evidence/isolated runs):
 
 | Variable | Purpose |
 |---|---|
 | `AUDIOLINK_NSH_LOG_DIR` | Override the configured log directory (otherwise `nsh.json` `logDir` / `<data dir>/logs`). |
-| `AUDIOLINK_NSH_LEGACY_DIR` | Override the read-only classic Tauri data directory for tests (default `%APPDATA%\com.gotkicry.audiolink`). |
 | `AUDIOLINK_NSH_EXPORT_DIR` | Override the log export directory (default `%USERPROFILE%\Documents\AudioLink NSH Logs`). |
 | `AUDIOLINK_NSH_UPDATE_URL` | Override the update manifest URL (local HTTP/HTTPS feed verification). |
 | `AUDIOLINK_NSH_AUTO_QUIT_MS` | Non-interactive evidence hook: call the normal explicit quit path after N ms. |
@@ -268,9 +268,9 @@ nsh/
     src/model.rs             JsObject snapshots exported to TSX (core + settings/logs/shutdown)
     src/meter.rs             atomic capture/playout meters + instrumented wrappers
     src/service.rs           background engine service, commands, discovery, loopback, explicit shutdown
-    src/settings.rs          NSH settings, legacy Tauri lowLatency/identity compatibility, update feed URL
+    src/settings.rs          NSH settings (own data dir), identity snapshot, update feed URL
     src/rollog.rs            rolling core.log, log info/export, open log dir
-    src/paths.rs             data/log/legacy/export directory resolution
+    src/paths.rs             NSH data/log/export directory resolution
     src/lib.rs               Bridge/Core module exports + Ed25519 manifest verification tests
   tools/nsh.ps1              wrapper that works around repo Cargo config
   tools/package-windows.ps1  Windows package helper (adds per-user Inno Setup 6 to PATH)

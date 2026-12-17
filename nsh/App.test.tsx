@@ -123,7 +123,7 @@ test("saved window placement is fitted to the current displays", () => {
   const clamped = fitPlacement(huge, [primary])!;
   expect(clamped.bounds.size.width).toBeLessThanOrEqual(1920);
   expect(clamped.bounds.size.height).toBeLessThanOrEqual(1040);
-  // Invalid/legacy storage payloads are ignored instead of throwing.
+  // Invalid/corrupt storage payloads are ignored instead of throwing.
   expect(parseSavedPlacement(null)).toBeNull();
   expect(parseSavedPlacement("not json")).toBeNull();
   expect(parseSavedPlacement(JSON.stringify({ bounds: { origin: { x: 1, y: 2 } } }))).toBeNull();
@@ -132,7 +132,7 @@ test("saved window placement is fitted to the current displays", () => {
   expect(fitPlacement(onSecondary, [])).toEqual(onSecondary);
 });
 
-test("settings screen shows tray, startup, logs, legacy data and update states", async () => {
+test("settings screen shows tray, startup, logs, NSH data and update states", async () => {
   const app = await open("./App.tsx", {
     platform: "windows",
     width: 1100,
@@ -148,7 +148,21 @@ test("settings screen shows tray, startup, logs, legacy data and update states",
   expect(app.texts()).toContain("软件更新");
   expect(app.texts()).toContain("打开日志目录");
   expect(app.texts()).toContain("导出日志");
-  expect(app.texts()).toContain("数据目录与旧版桌面端共存");
+  expect(app.texts()).toContain("数据目录");
+  expect(app.texts().some((text) => text.includes("NSH 数据目录："))).toBe(true);
+  // NSH settings only come from its own directory; there is no legacy UI.
+  expect(app.texts().some((text) => text.includes("旧 Tauri") || text.includes("旧版身份"))).toBe(false);
+  expect(app.texts()).not.toContain("导入旧版身份到 NSH");
+  const settings = Core.settings();
+  expect(settings.lowLatencySource === "legacy-tauri-import").toBe(false);
+  const keys = Object.keys(settings);
+  expect(keys).not.toContain("legacyDir");
+  expect(keys).not.toContain("legacyExists");
+  expect(keys).not.toContain("legacyHasSettings");
+  expect(keys).not.toContain("legacyHasIdentity");
+  expect(keys).not.toContain("legacyLowLatency");
+  expect(keys).not.toContain("legacyIdentityIdShort");
+  expect("importLegacyIdentity" in Core).toBe(false);
 
   // In a headless/development run checkForUpdate resolves null: the real
   // "up to date" state is shown, not a mock version.
@@ -194,7 +208,7 @@ test("settings launch-at-login switch reports the platform error honestly in dev
   expect(texts.some((text) => text.includes("启动项设置失败"))).toBe(true);
 });
 
-test("settings copies the classic identity only after confirmation", async () => {
+test("settings exposes no legacy identity import entry in English or Chinese", async () => {
   const app = await open("./App.tsx", {
     platform: "windows",
     width: 1100,
@@ -205,16 +219,25 @@ test("settings copies the classic identity only after confirmation", async () =>
   await waitSnapshot((snapshot) => snapshot.phase === "running");
   await app.press("text:设置");
   await app.waitFor("text:关闭到托盘");
-  await app.press("text:导入旧版身份到 NSH");
-  await app.waitFor("text:确认导入");
-  await app.press("text:确认导入");
-  const started = Date.now();
-  let texts: string[] = [];
-  while (Date.now() - started < 3000) {
-    texts = app.texts();
-    if (texts.some((text) => text.includes("已导入身份 88a402e625794a6f"))) break;
-    await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(app.texts()).toContain("数据目录");
+  expect(app.texts().some((text) => text.includes("NSH 身份："))).toBe(true);
+  expect(app.texts().join("\n").includes("旧版")).toBe(false);
+  expect(app.texts().join("\n").includes("旧 Tauri")).toBe(false);
+
+  await app.press("text:English");
+  await app.waitFor("text:Close to tray");
+  expect(app.texts()).toContain("Data");
+  expect(app.texts().some((text) => text.includes("NSH identity:"))).toBe(true);
+  const texts = app.texts().join("\n");
+  for (const forbidden of [
+    "classic",
+    "Classic",
+    "legacy",
+    "Legacy",
+    "Import",
+    "import",
+    "Copy identity",
+  ]) {
+    expect(texts.includes(forbidden)).toBe(false);
   }
-  expect(texts.some((text) => text.includes("已导入身份 88a402e625794a6f"))).toBe(true);
-  expect(texts.some((text) => text.includes("NSH 身份：88a402e625794a6f"))).toBe(true);
 });

@@ -136,8 +136,6 @@ function App() {
   const autostartKnown = signal(false);
   const autostartBusy = signal(false);
   const autostartError = signal("");
-  const importConfirm = signal(false);
-  const importMessage = signal("");
   const logAction = signal("");
   const updatePhase = signal<UpdatePhase>("idle");
   const updateInfo = signal<AppUpdate | null>(null);
@@ -390,17 +388,6 @@ function App() {
 
   const toggleLowLatency = () => {
     settingsInfo.set(Core.setLowLatency(!settingsInfo().lowLatency));
-  };
-
-  const confirmImportLegacy = () => {
-    const result = Core.importLegacyIdentity();
-    importConfirm.set(false);
-    importMessage.set(
-      result.ok
-        ? t("settings.import_done", { id: result.identityIdShort })
-        : `${t("settings.logs_action_failed", { message: result.message })}`,
-    );
-    refreshSettings();
   };
 
   const openLogFolder = () => {
@@ -1066,13 +1053,9 @@ function App() {
 
   const lowLatencySourceText = computed(() => {
     const source = settingsInfo().lowLatencySource;
-    if (source === "legacy-tauri-import") return t("settings.low_latency_source_legacy");
     if (source === "nsh-settings") return t("settings.low_latency_source_nsh");
     return t("settings.low_latency_source_default");
   });
-
-  const legacyPresent = computed(() => settingsInfo().legacyExists);
-  const canImportLegacy = computed(() => settingsInfo().legacyHasIdentity);
 
   const updateStatusText = computed(() => {
     switch (updatePhase()) {
@@ -1261,85 +1244,11 @@ function App() {
           <Text class="text-muted-foreground" style={type("footnote")}>
             {t("settings.data_log_dir", { path: settingsInfo().logDir })}
           </Text>
-          <View class="h-px bg-border" />
-          <Text class="text-foreground" style={type("callout")}>
-            {legacyPresent()
-              ? t("settings.legacy_found", { path: settingsInfo().legacyDir })
-              : t("settings.legacy_missing", { path: settingsInfo().legacyDir })}
-          </Text>
           <Text class="text-muted-foreground" style={type("footnote")}>
-            {t("settings.legacy_detail", {
-              settings: settingsInfo().legacyHasSettings
-                ? t("settings.legacy_yes")
-                : t("settings.legacy_no"),
-              identity: settingsInfo().legacyHasIdentity
-                ? t("settings.legacy_yes")
-                : t("settings.legacy_no"),
-            })}
-          </Text>
-          <Text class="text-muted-foreground" style={type("footnote")}>
-            {t("settings.legacy_identity_nsh", {
+            {t("settings.data_identity", {
               id: settingsInfo().identityIdShort || "—",
             })}
           </Text>
-          <Text class="text-muted-foreground" style={type("footnote")}>
-            {t("settings.legacy_identity_old", {
-              id: settingsInfo().legacyIdentityIdShort || "—",
-            })}
-          </Text>
-          <If when={!importConfirm()}>
-            <View class="flex-row items-center gap-2">
-              <Button
-                onPress={() => {
-                  importMessage.set("");
-                  importConfirm.set(true);
-                }}
-                disabled={!canImportLegacy()}
-                class={`h-8 flex-row px-3 ${buttonSecondary}`}
-              >
-                <Text
-                  class="font-semibold"
-                  style={type("callout")}
-                  classList={{
-                    "text-secondary-foreground": canImportLegacy(),
-                    "text-muted-foreground": !canImportLegacy(),
-                  }}
-                >
-                  {t("settings.import_legacy")}
-                </Text>
-              </Button>
-            </View>
-          </If>
-          <If when={importConfirm()}>
-            <View class="gap-2 rounded-[10px] border border-border px-3 py-2">
-              <Text class="text-foreground" style={type("callout")}>
-                {t("settings.import_confirm_title")}
-              </Text>
-              <View class="flex-row gap-2">
-                <Button
-                  onPress={confirmImportLegacy}
-                  class={`h-8 flex-row px-3 ${buttonPrimary}`}
-                >
-                  <Text class="text-primary-foreground font-semibold" style={type("callout")}>
-                    {t("settings.import_confirm")}
-                  </Text>
-                </Button>
-                <Button
-                  onPress={() => importConfirm.set(false)}
-                  class={`h-8 flex-row px-3 ${buttonSecondary}`}
-                >
-                  <Text class="text-secondary-foreground font-semibold" style={type("callout")}>
-                    {t("settings.import_cancel")}
-                  </Text>
-                </Button>
-              </View>
-            </View>
-          </If>
-          <If when={importMessage().length > 0}>
-            <Text class="text-muted-foreground" style={type("footnote")}>
-              {importMessage()}
-            </Text>
-          </If>
         </View>,
       )}
 

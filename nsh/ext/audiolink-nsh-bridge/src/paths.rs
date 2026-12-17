@@ -1,5 +1,4 @@
-//! Filesystem locations used by the NSH bridge (core data, logs and the
-//! read-only legacy Tauri directory).
+//! Filesystem locations used by the NSH bridge (NSH core data, logs, exports).
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -97,31 +96,6 @@ pub fn core_log_file() -> PathBuf {
 
 pub fn nsh_log_file() -> Option<PathBuf> {
     nsh_core::log_file::path().map(|path| path.to_path_buf())
-}
-
-/// Old Tauri desktop data directory (`com.gotkicry.audiolink`). Read-only:
-/// the NSH bridge never writes to or deletes anything there.
-pub fn legacy_dir() -> PathBuf {
-    if let Ok(value) = std::env::var("AUDIOLINK_NSH_LEGACY_DIR") {
-        let value = value.trim();
-        if !value.is_empty() {
-            return PathBuf::from(value);
-        }
-    }
-    if let Ok(appdata) = std::env::var("APPDATA")
-        && !appdata.trim().is_empty()
-    {
-        return PathBuf::from(appdata).join("com.gotkicry.audiolink");
-    }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        return PathBuf::from(home)
-            .join(".local")
-            .join("share")
-            .join("com.gotkicry.audiolink");
-    }
-    std::env::temp_dir().join("audiolink-legacy-tauri")
 }
 
 /// Export destination for log bundles: env override, then the user's

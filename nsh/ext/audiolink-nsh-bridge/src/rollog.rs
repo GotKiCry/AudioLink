@@ -189,8 +189,7 @@ pub fn export_logs() -> LogExportResult {
     out.push_str("# AudioLink NSH log bundle\n");
     out.push_str(&format!("# exported_unix_ms: {stamp}\n"));
     out.push_str(&format!("# app_data_dir: {}\n", paths::nsh_app_data_dir().display()));
-    out.push_str(&format!("# log_dir: {}\n", paths::log_dir().display()));
-    out.push_str(&format!("# legacy_dir: {}\n\n", paths::legacy_dir().display()));
+    out.push_str(&format!("# log_dir: {}\n\n", paths::log_dir().display()));
     let log_dir = paths::log_dir();
     let mut files = collect_log_files(&log_dir);
     if let Some(nsh_log) = paths::nsh_log_file()

@@ -3,6 +3,13 @@
 > 日期：2026-12-17　|　状态：M3（Windows NSH 壳产品化）　|　范围：`nsh/`、`docs/`、新增 `nsh/tools/package-windows.ps1`；不改 `core/`、`desktop/`、`android/`（旧 Tauri 与 Android 保持原样）
 > 关联：M0 见 [`79-nsh-migration-m0.md`](79-nsh-migration-m0.md)；M1 见 [`80-nsh-migration-m1.md`](80-nsh-migration-m1.md)；M2 见 [`81-nsh-migration-m2.md`](81-nsh-migration-m2.md)；原始证据在 `target/evidence/nsh-m3/`（按 `docs/AGENTS.md` 不入库）
 
+> **2026-12-17 补充（Owner 决定：NSH 不兼容旧配置，旧 Tauri 兼容已移除）**：按 owner 口径，NSH 不需要兼容旧配置/旧身份。M3 中曾加入的旧 Tauri 只读兼容已全部删除：
+> - Rust 桥接：删除 `paths::legacy_dir()` 与 `AUDIOLINK_NSH_LEGACY_DIR`、`settings::legacy_low_latency()`、`settings::import_legacy_identity()`/`import_identity_between()`、`Core.import_legacy_identity()`、`LegacyImportResult`、`SettingsSnapshot` 的 `legacy_*`/`lowLatencySource="legacy-tauri-import"` 字段与分支，以及日志导出头部的 `legacy_dir`；`effective_settings()` 只读 NSH 自己 `core/settings.json`（不存在/损坏则默认关闭低延迟），身份只由引擎在 `%APPDATA%\com.gotkicry.audiolink.nsh\core\identity` 生成/使用。
+> - 设置 UI/文案：移除“数据目录与旧版桌面端共存”整块（旧 Tauri 探针、旧身份指纹、导入旧版身份按钮/二次确认对话框/结果提示/状态/错误处理）及 `settings.*legacy*`、`settings.import_*`、`settings.low_latency_source_legacy` 中英文词条；设置页“数据目录”只显示 NSH 数据目录、日志目录与 NSH 自身身份指纹。
+> - 测试：删除旧 `legacy_low_latency_*`/`legacy_identity_import_validates_and_never_overwrites` 与 UI 导入身份用例；新增 `settings_use_only_the_nsh_core_directory`、`corrupt_nsh_settings_fall_back_to_default`、`identity_fingerprint_reads_only_the_given_nsh_directory` 与 UI 无 legacy 字段/无导入入口断言。旧 Tauri 安装/进程/数据仍不主动访问、不删除、不破坏。
+> - 本文 §0/§1/§2.7/§4.1/§4.3/§4.5/§5/§6/§7 中涉及旧配置继承、旧身份导入、旧目录探测的描述与实测数字为 M3 当时的**历史记录**，其中兼容相关能力已被本次删除；其余 M3 能力（托盘/后台、单实例、自启、窗口状态、日志、更新校验/安装器、显式 shutdown、数据目录修复）与实测记录继续有效。
+> - 删除后复验（证据 `target/evidence/nsh-pc-no-legacy/`）：`nsh check` 通过；`nsh test` **30 tests: 29 passed, 0 failed, 1 skipped（24.2 s）**；`package-windows.ps1` 成功（342,127 ms；release runner 5m23s、Inno 14.2 s）；产物 exe 37,099,520 B、`AudioLink NSH-setup.exe` 19,110,476 B、zip/更新归档 25,929,595 B；grep 确认无 legacy 命令/字段/UI 词条残留（仅保留测试中断言缺失的负向检查与 Android M2 `shell.useLegacy` 旧 Compose 回退开关）。
+
 ## 0. 结论摘要
 
 - **Windows NSH 壳已从 M1 原型推进到可安装产品形态**（独立 AppId/显示名 `AudioLink NSH` / `com.gotkicry.audiolink.nsh`，不覆盖旧 Tauri `com.gotkicry.audiolink`）：

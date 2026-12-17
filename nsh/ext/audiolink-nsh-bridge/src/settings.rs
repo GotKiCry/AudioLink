@@ -1,19 +1,17 @@
-//! NSH bridge settings and read-only compatibility with the old Tauri shell.
+//! NSH bridge settings, data locations and the update feed.
 //!
-//! The old Tauri app keeps `%APPDATA%\com.gotkicry.audiolink\settings.json`,
-//! `identity\{cert.pem,key.pem}` and `trust.json` (confirmed by reading
-//! `desktop/src-tauri/src/engine_bridge.rs`). The NSH shell uses its own
-//! directory (`%APPDATA%\com.gotkicry.audiolink.nsh\core`) so the two apps can
-//! coexist without racing on files. Legacy values are only read; identity
-//! material is copied on an explicit user action and only when the NSH
-//! directory has no identity yet.
+//! The NSH shell uses only its own data directory
+//! (`%APPDATA%\com.gotkicry.audiolink.nsh\core` on Windows) for settings and
+//! identity material; it never reads or writes the classic Tauri directory.
+//! Identity files are created by the engine inside the NSH directory when no
+//! identity exists yet.
 
 use std::path::{Path, PathBuf};
 
 use audiolink_identity::{CERT_FILE_NAME, KEY_FILE_NAME, NodeIdentity};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{E2eConfig, LegacyImportResult, SettingsSnapshot};
+use crate::model::{E2eConfig, SettingsSnapshot};
 use crate::paths;
 
 /// Default production update feed. `AUDIOLINK_NSH_UPDATE_URL` overrides it
@@ -45,24 +43,12 @@ pub fn read_nsh_settings(core_dir: &Path) -> Option<NshSettings> {
     serde_json::from_slice::<NshSettings>(&bytes).ok()
 }
 
-/// Reads the old Tauri `settings.json` read-only and extracts `lowLatency`.
-pub fn legacy_low_latency(legacy_dir: &Path) -> Option<bool> {
-    let bytes = std::fs::read(legacy_dir.join("settings.json")).ok()?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    value.get("lowLatency").and_then(serde_json::Value::as_bool)
-}
-
+/// Resolves the low-latency preference from NSH's own settings file only.
 pub fn effective_settings(core_dir: &Path) -> EffectiveSettings {
     if let Some(settings) = read_nsh_settings(core_dir) {
         return EffectiveSettings {
             low_latency: settings.low_latency,
             source: "nsh-settings",
-        };
-    }
-    if let Some(low_latency) = legacy_low_latency(&paths::legacy_dir()) {
-        return EffectiveSettings {
-            low_latency,
-            source: "legacy-tauri-import",
         };
     }
     EffectiveSettings {
@@ -71,8 +57,7 @@ pub fn effective_settings(core_dir: &Path) -> EffectiveSettings {
     }
 }
 
-/// Persists the low-latency preference into the NSH settings file only; the
-/// legacy Tauri settings file is never written.
+/// Persists the low-latency preference into the NSH settings file.
 pub fn set_low_latency(core_dir: &Path, enabled: bool) -> Result<(), String> {
     std::fs::create_dir_all(core_dir).map_err(|error| format!("创建设置目录失败：{error}"))?;
     let mut value = std::fs::read(settings_path(core_dir))
@@ -83,7 +68,8 @@ pub fn set_low_latency(core_dir: &Path, enabled: bool) -> Result<(), String> {
     if let Some(object) = value.as_object_mut() {
         object.insert("lowLatency".into(), serde_json::Value::Bool(enabled));
     }
-    let bytes = serde_json::to_vec_pretty(&value).map_err(|error| format!("序列化设置失败：{error}"))?;
+    let bytes =
+        serde_json::to_vec_pretty(&value).map_err(|error| format!("序列化设置失败：{error}"))?;
     write_atomic(&settings_path(core_dir), &bytes).map_err(|error| format!("保存设置失败：{error}"))
 }
 
@@ -120,7 +106,10 @@ fn env_trimmed(name: &str) -> String {
 }
 
 fn env_flag(name: &str) -> bool {
-    matches!(env_trimmed(name).to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+    matches!(
+        env_trimmed(name).to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes"
+    )
 }
 
 /// Reads the optional non-interactive evidence hooks from the environment.
@@ -169,14 +158,9 @@ pub fn update_feed_url() -> (String, &'static str) {
 pub fn settings_snapshot() -> SettingsSnapshot {
     let core_dir = paths::core_data_dir();
     let effective = effective_settings(&core_dir);
-    let legacy = paths::legacy_dir();
-    let legacy_settings = legacy.join("settings.json").is_file();
-    let legacy_identity = legacy.join("identity");
-    let legacy_has_identity = legacy_identity.join(CERT_FILE_NAME).is_file()
-        && legacy_identity.join(KEY_FILE_NAME).is_file();
     let nsh_identity = core_dir.join("identity");
-    let identity_present = nsh_identity.join(CERT_FILE_NAME).is_file()
-        && nsh_identity.join(KEY_FILE_NAME).is_file();
+    let identity_present =
+        nsh_identity.join(CERT_FILE_NAME).is_file() && nsh_identity.join(KEY_FILE_NAME).is_file();
     let (feed_url, feed_source) = update_feed_url();
     SettingsSnapshot {
         core_data_dir: core_dir.to_string_lossy().into_owned(),
@@ -187,121 +171,10 @@ pub fn settings_snapshot() -> SettingsSnapshot {
             .unwrap_or_default(),
         low_latency: effective.low_latency,
         low_latency_source: effective.source.to_string(),
-        legacy_dir: legacy.to_string_lossy().into_owned(),
-        legacy_exists: legacy.is_dir(),
-        legacy_has_settings: legacy_settings,
-        legacy_has_identity,
-        legacy_low_latency: legacy_low_latency(&legacy).unwrap_or(false),
         identity_present,
         identity_id_short: identity_fingerprint(&nsh_identity).unwrap_or_default(),
-        legacy_identity_id_short: identity_fingerprint(&legacy_identity).unwrap_or_default(),
         update_feed_url: feed_url,
         update_feed_source: feed_source.to_string(),
-    }
-}
-
-/// Copies the legacy identity into the NSH core directory after validating
-/// it. Never modifies the legacy files and never overwrites an existing NSH
-/// identity (`NodeIdentity::load_or_create` refuses half-pairs too).
-pub fn import_legacy_identity() -> LegacyImportResult {
-    import_identity_between(&paths::legacy_dir(), &paths::core_data_dir())
-}
-
-fn import_identity_between(legacy: &Path, core: &Path) -> LegacyImportResult {
-    let source = legacy.join("identity");
-    let target = core.join("identity");
-    let fail = |message: String| LegacyImportResult {
-        ok: false,
-        message,
-        identity_id_short: String::new(),
-    };
-    let cert_path = source.join(CERT_FILE_NAME);
-    let key_path = source.join(KEY_FILE_NAME);
-    if !cert_path.is_file() || !key_path.is_file() {
-        return fail(format!(
-            "未找到旧版身份文件（{}），无需导入",
-            source.display()
-        ));
-    }
-    let target_cert = target.join(CERT_FILE_NAME);
-    let target_key = target.join(KEY_FILE_NAME);
-    let replacing = target_cert.exists() || target_key.exists();
-    let cert = match std::fs::read_to_string(&cert_path) {
-        Ok(value) => value,
-        Err(error) => return fail(format!("读取旧版 cert.pem 失败：{error}")),
-    };
-    let key = match std::fs::read_to_string(&key_path) {
-        Ok(value) => value,
-        Err(error) => return fail(format!("读取旧版 key.pem 失败：{error}")),
-    };
-    let validated = match NodeIdentity::from_pem(&cert, &key, "AudioLink") {
-        Ok(identity) => identity,
-        Err(error) => return fail(format!("旧版身份校验失败，未导入：{error}")),
-    };
-    // If this NSH directory already has its own identity, keep it as a
-    // timestamped backup inside the NSH core directory before replacing it.
-    // The legacy directory and files are never modified.
-    let backup = if replacing {
-        let backup = core.join(format!("identity.bak-{}", crate::rollog::unix_ms()));
-        if let Err(error) = std::fs::rename(&target, &backup) {
-            return fail(format!(
-                "备份现有 NSH 身份失败，未导入（{}）：{error}",
-                target.display()
-            ));
-        }
-        crate::rollog::info("migration", &format!("backed up NSH identity to {}", backup.display()));
-        Some(backup)
-    } else {
-        None
-    };
-    if let Err(error) = std::fs::create_dir_all(&target) {
-        if let Some(backup) = &backup {
-            let _ = std::fs::rename(backup, &target);
-        }
-        return fail(format!("创建 NSH 身份目录失败：{error}"));
-    }
-    if let Err(error) = write_atomic(&target_key, key.as_bytes())
-        .and_then(|()| write_atomic(&target_cert, cert.as_bytes()))
-    {
-        let _ = std::fs::remove_file(&target_key);
-        let _ = std::fs::remove_file(&target_cert);
-        let _ = std::fs::remove_dir(&target);
-        if let Some(backup) = &backup {
-            let _ = std::fs::rename(backup, &target);
-        }
-        return fail(format!("写入 NSH 身份文件失败：{error}"));
-    }
-    // trust.json is not read by today's engine, but keep it alongside the
-    // copied identity for older tooling; never overwrite an existing file.
-    let legacy_trust = legacy.join("trust.json");
-    let target_trust = core.join("trust.json");
-    if legacy_trust.is_file()
-        && !target_trust.exists()
-        && let Ok(bytes) = std::fs::read(&legacy_trust)
-    {
-        let _ = std::fs::write(&target_trust, bytes);
-    }
-    let id_short = validated.id().short();
-    crate::rollog::info(
-        "migration",
-        &format!(
-            "imported legacy identity {} from {} to {}",
-            id_short,
-            source.display(),
-            target.display()
-        ),
-    );
-    let backup_note = backup
-        .as_ref()
-        .and_then(|path| path.file_name())
-        .map(|name| format!("；原 NSH 身份已备份为 {}", name.to_string_lossy()))
-        .unwrap_or_default();
-    LegacyImportResult {
-        ok: true,
-        message: format!(
-            "已复制旧版身份（{id_short}）{backup_note}；重启应用后生效，旧版应用数据未修改。"
-        ),
-        identity_id_short: id_short,
     }
 }
 
@@ -340,72 +213,75 @@ mod tests {
     }
 
     #[test]
-    fn legacy_low_latency_is_read_without_writing() {
-        let legacy = temp_dir("legacy");
-        let core = temp_dir("legacy-core");
+    fn settings_use_only_the_nsh_core_directory() {
+        let root = temp_dir("own-dir");
+        let core = root.join("com.gotkicry.audiolink.nsh").join("core");
+        let classic = root.join("com.gotkicry.audiolink");
+        std::fs::create_dir_all(&classic).unwrap();
+        // A classic Tauri settings file next to the NSH directory must never
+        // seed the NSH low-latency setting.
         std::fs::write(
-            legacy.join("settings.json"),
+            classic.join("settings.json"),
             br#"{"locale":"zh-CN","lowLatency":true,"auto_broadcast":true}"#,
         )
         .unwrap();
-        assert_eq!(legacy_low_latency(&legacy), Some(true));
-        assert!(read_nsh_settings(&core).is_none());
+        let defaults = effective_settings(&core);
+        assert!(!defaults.low_latency);
+        assert_eq!(defaults.source, "default");
+        assert_eq!(settings_path(&core), core.join("settings.json"));
+
+        set_low_latency(&core, true).unwrap();
         assert_eq!(
-            std::fs::read_to_string(legacy.join("settings.json"))
-                .unwrap()
-                .matches("\"locale\"")
-                .count(),
-            1
+            settings_path(&core),
+            root.join("com.gotkicry.audiolink.nsh")
+                .join("core")
+                .join("settings.json")
         );
-        let _ = std::fs::remove_dir_all(&legacy);
-        let _ = std::fs::remove_dir_all(&core);
+        assert!(settings_path(&core).is_file());
+        let after = effective_settings(&core);
+        assert!(after.low_latency);
+        assert_eq!(after.source, "nsh-settings");
+        assert!(
+            std::fs::read_to_string(classic.join("settings.json"))
+                .unwrap()
+                .contains("\"lowLatency\":true")
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn legacy_low_latency_ignores_broken_values() {
+    fn corrupt_nsh_settings_fall_back_to_default() {
         let dir = temp_dir("broken");
-        std::fs::write(dir.join("settings.json"), br#"{"lowLatency":"yes"}"#).unwrap();
-        assert_eq!(legacy_low_latency(&dir), None);
-        std::fs::write(dir.join("settings.json"), b"not json").unwrap();
-        assert_eq!(legacy_low_latency(&dir), None);
+        std::fs::write(settings_path(&dir), br#"{"lowLatency":"yes"}"#).unwrap();
+        let broken = effective_settings(&dir);
+        assert!(!broken.low_latency);
+        assert_eq!(broken.source, "default");
+        std::fs::write(settings_path(&dir), b"not json").unwrap();
+        let unreadable = effective_settings(&dir);
+        assert!(!unreadable.low_latency);
+        assert_eq!(unreadable.source, "default");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn legacy_identity_import_validates_and_never_overwrites() {
-        let legacy = temp_dir("import-legacy");
-        let core = temp_dir("import-core");
-        // Build a real P-256 identity for the fixture.
-        let identity = NodeIdentity::load_or_create(&legacy.join("identity"), "Legacy").unwrap();
-        let legacy_cert = std::fs::read_to_string(legacy.join("identity/cert.pem")).unwrap();
-        let legacy_key = std::fs::read_to_string(legacy.join("identity/key.pem")).unwrap();
-        // Point the import at the fixture directories through the same code
-        // path by mirroring the layout (env overrides are process-global).
-        let result = import_identity_between(&legacy, &core);
-        assert!(result.ok, "{}", result.message);
-        assert_eq!(result.identity_id_short, identity.id().short());
+    fn identity_fingerprint_reads_only_the_given_nsh_directory() {
+        let root = temp_dir("identity");
+        let core_identity = root
+            .join("com.gotkicry.audiolink.nsh")
+            .join("core")
+            .join("identity");
+        let classic_identity = root.join("com.gotkicry.audiolink").join("identity");
+        let identity = NodeIdentity::load_or_create(&core_identity, "AudioLink").unwrap();
+        let classic = NodeIdentity::load_or_create(&classic_identity, "AudioLink").unwrap();
         assert_eq!(
-            std::fs::read_to_string(core.join("identity/cert.pem")).unwrap(),
-            legacy_cert
+            identity_fingerprint(&core_identity).as_deref(),
+            Some(identity.id().short().as_str())
         );
-        assert_eq!(
-            std::fs::read_to_string(core.join("identity/key.pem")).unwrap(),
-            legacy_key
+        assert_ne!(
+            identity_fingerprint(&core_identity).as_deref(),
+            Some(classic.id().short().as_str())
         );
-        // Source untouched. A second import backs up the previous NSH identity
-        // inside the NSH directory instead of overwriting without a copy.
-        assert!(legacy.join("identity/cert.pem").is_file());
-        let second = import_identity_between(&legacy, &core);
-        assert!(second.ok, "{}", second.message);
-        assert_eq!(second.identity_id_short, identity.id().short());
-        let backups = std::fs::read_dir(&core)
-            .unwrap()
-            .flatten()
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with("identity.bak-"))
-            .count();
-        assert_eq!(backups, 1);
-        let _ = std::fs::remove_dir_all(&legacy);
-        let _ = std::fs::remove_dir_all(&core);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
