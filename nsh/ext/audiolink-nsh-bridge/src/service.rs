@@ -1,0 +1,1264 @@
+//! Background service hosting the real AudioLink engine for the NSH shell.
+//!
+//! The UI calls synchronous bridge functions which never block on audio or
+//! network I/O: commands go through an unbounded channel to a dedicated thread
+//! with its own Tokio runtime, and the UI polls a lock-protected snapshot built
+//! from real engine accessors. WASAPI objects stay on the engine's own audio
+//! threads (COM MTA is initialized there by `audiolink-audio`), so NSH's Win32
+//! UI thread and the audio/COM threads never share a thread.
+
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use audiolink_audio::{CaptureSource, CodecConfig, PlayoutSink};
+use audiolink_discovery::{Advertiser, Browser};
+use audiolink_engine::{Engine, EngineConfig};
+use audiolink_proto::discovery::DiscoveryBeacon;
+use audiolink_types::{Caps, DEFAULT_QUIC_PORT, NodeId, StreamStats};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use crate::meter::{AudioMeter, InstrumentedCapture, InstrumentedPlayout};
+use crate::model::{
+    CoreSnapshot, DiscoveredSnapshot, LoopbackSnapshot, MetricsSnapshot, PeerSnapshot,
+};
+
+/// Shared device description written when a WASAPI endpoint is actually opened.
+type SharedText = Arc<Mutex<String>>;
+
+/// The engine's capture factory type, threaded through unchanged.
+use audiolink_engine::CaptureFactory;
+
+/// Commands sent from TSX to the service thread.
+enum Command {
+    /// Arm or disarm broadcast for all connected peers.
+    SetBroadcast(bool),
+    /// Connect to a peer address (`ip` or `ip:port`).
+    Connect(String),
+    /// Disconnect a peer identified by full/short fingerprint.
+    Disconnect(String),
+    /// Start the built-in real loopback peer.
+    StartLoopback,
+    /// Stop the built-in real loopback peer.
+    StopLoopback,
+}
+
+/// Internal completion events from spawned async tasks.
+enum Internal {
+    ConnectDone {
+        addr: String,
+        result: Result<NodeId, String>,
+    },
+    SendStarted {
+        peer: NodeId,
+        result: Result<(), String>,
+    },
+    SendStopped {
+        peer: NodeId,
+        result: Result<(), String>,
+    },
+    DisconnectDone {
+        peer: NodeId,
+        result: Result<bool, String>,
+    },
+    LoopbackStarted {
+        result: Result<LoopbackRun, String>,
+    },
+    LoopbackStopped {
+        result: Result<u64, String>,
+    },
+}
+
+/// State owned by the service thread for one running loopback peer.
+struct LoopbackRun {
+    engine: Arc<Engine>,
+    peer_on_main: NodeId,
+    addr: SocketAddr,
+    started: Instant,
+}
+
+/// Optional loopback self-test started from `AUDIOLINK_NSH_SELFTEST`.
+struct SelfTest {
+    duration: Duration,
+    started: bool,
+    stopping: bool,
+    done: bool,
+}
+
+/// Writes one JSON snapshot line per refresh to `AUDIOLINK_NSH_EVIDENCE`.
+struct EvidenceWriter {
+    file: std::fs::File,
+}
+
+impl EvidenceWriter {
+    fn open() -> Option<Self> {
+        let path = std::env::var("AUDIOLINK_NSH_EVIDENCE").ok()?;
+        let path = path.trim();
+        if path.is_empty() {
+            return None;
+        }
+        if let Some(parent) = std::path::Path::new(path).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .ok()?;
+        Some(Self { file })
+    }
+
+    fn write(&mut self, snapshot: &CoreSnapshot) {
+        if let Ok(line) = serde_json::to_string(snapshot) {
+            let _ = writeln!(self.file, "{line}");
+            let _ = self.file.flush();
+        }
+    }
+}
+
+/// Process-global bridge handle.
+struct ServiceHandle {
+    commands: UnboundedSender<Command>,
+    snapshot: Arc<Mutex<CoreSnapshot>>,
+}
+
+static SERVICE: OnceLock<ServiceHandle> = OnceLock::new();
+
+/// Starts the service thread once; later calls are no-ops.
+pub fn ensure_service() {
+    let _ = SERVICE.get_or_init(|| {
+        let (commands, command_rx) = unbounded_channel();
+        let initial = CoreSnapshot {
+            phase: "starting".into(),
+            updated_unix_ms: unix_ms(),
+            ..CoreSnapshot::default()
+        };
+        let snapshot = Arc::new(Mutex::new(initial));
+        let thread_snapshot = Arc::clone(&snapshot);
+        let spawned = std::thread::Builder::new()
+            .name("audiolink-nsh-service".into())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(4)
+                    .thread_name("audiolink-nsh-rt")
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        store_snapshot(
+                            &thread_snapshot,
+                            CoreSnapshot {
+                                phase: "error".into(),
+                                error: format!("创建引擎运行时失败：{error}"),
+                                updated_unix_ms: unix_ms(),
+                                ..CoreSnapshot::default()
+                            },
+                        );
+                        return;
+                    }
+                };
+                runtime.block_on(run_service(command_rx, thread_snapshot));
+            });
+        if let Err(error) = spawned {
+            store_snapshot(
+                &snapshot,
+                CoreSnapshot {
+                    phase: "error".into(),
+                    error: format!("启动引擎线程失败：{error}"),
+                    updated_unix_ms: unix_ms(),
+                    ..CoreSnapshot::default()
+                },
+            );
+        }
+        ServiceHandle { commands, snapshot }
+    });
+}
+
+/// Current snapshot (or an idle default before the service is started).
+pub fn snapshot() -> CoreSnapshot {
+    match SERVICE.get() {
+        Some(handle) => handle
+            .snapshot
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|poisoned| poisoned.into_inner().clone()),
+        None => CoreSnapshot::default(),
+    }
+}
+
+/// Sends a command to the service thread, starting it if needed.
+fn send(command: Command) {
+    ensure_service();
+    if let Some(handle) = SERVICE.get()
+        && let Err(error) = handle.commands.send(command)
+        && let Ok(mut guard) = handle.snapshot.lock()
+    {
+        guard.error = format!("内核服务不可用：{error}");
+    }
+}
+
+/// Starts (or keeps) the engine service. Idempotent.
+pub fn start() {
+    ensure_service();
+}
+
+/// Arms or disarms broadcast for connected peers.
+pub fn set_broadcast(on: bool) {
+    send(Command::SetBroadcast(on));
+}
+
+/// Connects to a LAN peer address.
+pub fn connect(addr: String) {
+    send(Command::Connect(addr));
+}
+
+/// Disconnects a connected peer by fingerprint.
+pub fn disconnect(peer_id: String) {
+    send(Command::Disconnect(peer_id));
+}
+
+/// Starts the built-in real WASAPI loopback test peer.
+pub fn start_loopback() {
+    send(Command::StartLoopback);
+}
+
+/// Stops the built-in loopback test peer.
+pub fn stop_loopback() {
+    send(Command::StopLoopback);
+}
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+fn store_snapshot(slot: &Arc<Mutex<CoreSnapshot>>, snapshot: CoreSnapshot) {
+    if let Ok(mut guard) = slot.lock() {
+        *guard = snapshot;
+    }
+}
+
+/// Resolves where persistent identity files live, without touching product directories.
+fn resolve_data_dir() -> PathBuf {
+    if let Ok(value) = std::env::var("AUDIOLINK_NSH_DATA_DIR") {
+        let value = value.trim();
+        if !value.is_empty() {
+            return PathBuf::from(value);
+        }
+    }
+    if let Some(dir) = nsh_core::data_dir() {
+        return dir.join("core");
+    }
+    std::env::temp_dir().join("audiolink-nsh-data")
+}
+
+/// Node display name from the machine name (override: `AUDIOLINK_NSH_NODE_NAME`).
+fn resolve_node_name() -> String {
+    if let Ok(value) = std::env::var("AUDIOLINK_NSH_NODE_NAME") {
+        let value = value.trim();
+        if !value.is_empty() {
+            return value.to_string();
+        }
+    }
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| format!("AudioLink · {value}"))
+        .unwrap_or_else(|| "AudioLink PC".to_string())
+}
+
+/// Requested QUIC listen port (`AUDIOLINK_NSH_LISTEN_PORT`, default 58290; `0` = ephemeral).
+fn resolve_listen_port() -> u16 {
+    std::env::var("AUDIOLINK_NSH_LISTEN_PORT")
+        .ok()
+        .and_then(|value| value.trim().parse::<u16>().ok())
+        .unwrap_or(DEFAULT_QUIC_PORT)
+}
+
+/// Parses `ip` / `ip:port` for manual connection (default port = `DEFAULT_QUIC_PORT`).
+pub fn parse_connect_addr(text: &str) -> Result<SocketAddr, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("地址不能为空".into());
+    }
+    if let Ok(addr) = trimmed.parse::<SocketAddr>() {
+        return Ok(addr);
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Ok(SocketAddr::new(ip, DEFAULT_QUIC_PORT));
+    }
+    Err(format!("地址无效：{trimmed}（应为 IP 或 IP:端口）"))
+}
+
+/// Human-readable codec summary from the real codec configuration.
+pub fn format_codec_summary(codec: &CodecConfig) -> String {
+    format!(
+        "48 kHz · 2 ch · Opus {} kbps · {} ms",
+        codec.bitrate_bps / 1000,
+        codec.frame_ms
+    )
+}
+
+/// Parses `AUDIOLINK_NSH_SELFTEST` (`loopback:<seconds>` or `<seconds>`).
+pub fn parse_selftest_duration(raw: &str) -> Option<Duration> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let seconds_text = trimmed.strip_prefix("loopback:").unwrap_or(trimmed).trim();
+    let seconds = seconds_text.parse::<u64>().ok()?;
+    Some(Duration::from_secs(seconds.max(1)))
+}
+
+#[cfg(windows)]
+fn capture_factory_windows(meter: Arc<AudioMeter>, label: SharedText) -> Option<CaptureFactory> {
+    use audiolink_audio::wasapi::{DeviceSelector, LoopbackCapture};
+    Some(Arc::new(move || {
+        let capture = LoopbackCapture::open(&DeviceSelector::Default, 20)?;
+        if let Ok(mut slot) = label.lock() {
+            let info = capture.device_info();
+            *slot = format!("{} · {}", info.name, info.format_text);
+        }
+        Ok(Box::new(InstrumentedCapture::new(capture, Arc::clone(&meter)))
+            as Box<dyn CaptureSource>)
+    }))
+}
+
+#[cfg(not(windows))]
+fn capture_factory_windows(_meter: Arc<AudioMeter>, _label: SharedText) -> Option<CaptureFactory> {
+    None
+}
+
+#[cfg(windows)]
+fn playout_factory_windows(
+    meter: Arc<AudioMeter>,
+    label: SharedText,
+    attenuation: f32,
+) -> Option<audiolink_engine::PlayoutFactory> {
+    use audiolink_audio::wasapi::{DeviceSelector, RenderSink};
+    Some(Arc::new(move || {
+        let render = RenderSink::open(&DeviceSelector::Default, 20)?;
+        if let Ok(mut slot) = label.lock() {
+            let info = render.device_info();
+            *slot = format!("{} · {}", info.name, info.format_text);
+        }
+        Ok(Box::new(InstrumentedPlayout::with_attenuation(
+            render,
+            Arc::clone(&meter),
+            attenuation,
+        )) as Box<dyn PlayoutSink>)
+    }))
+}
+
+#[cfg(not(windows))]
+fn playout_factory_windows(
+    _meter: Arc<AudioMeter>,
+    _label: SharedText,
+    _attenuation: f32,
+) -> Option<audiolink_engine::PlayoutFactory> {
+    None
+}
+
+/// Separate thread/function so the async task state stays self-contained.
+async fn start_loopback_task(
+    main_engine: Arc<Engine>,
+    main_id: NodeId,
+    data_dir: PathBuf,
+    meter: Arc<AudioMeter>,
+    label: SharedText,
+    node_name: String,
+) -> Result<LoopbackRun, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (main_engine, main_id, data_dir, meter, label, node_name);
+        return Err("本机回环使用 WASAPI 采集/播放，仅在 Windows 上可用".into());
+    }
+    #[cfg(windows)]
+    {
+        let dir = data_dir.join("loopback-peer");
+        std::fs::create_dir_all(&dir).map_err(|error| format!("创建回环身份目录失败：{error}"))?;
+        let mut config = EngineConfig::new(format!("{node_name} · 回环"), dir);
+        config.listen = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        config.codec = CodecConfig::m1_default();
+        // 2% attenuation on the loopback peer's sink avoids runaway acoustic
+        // feedback while keeping the render path real WASAPI.
+        config.playout = playout_factory_windows(meter, label, 0.02);
+        let peer = Engine::start(config)
+            .await
+            .map_err(|error| format!("启动回环对端失败：{error}"))?;
+        let _accept = peer.spawn_accept_loop();
+        let addr = peer.local_addr();
+        let peer_on_main = match main_engine.connect(addr).await {
+            Ok(id) => id,
+            Err(error) => {
+                peer.shutdown().await;
+                return Err(format!("回环对端连接失败：{error}"));
+            }
+        };
+        if let Err(error) = main_engine.start_send(peer_on_main).await {
+            let _ = main_engine.disconnect(peer_on_main).await;
+            peer.shutdown().await;
+            return Err(format!("回环开流失败：{error}"));
+        }
+        let _ = main_id;
+        Ok(LoopbackRun {
+            engine: peer,
+            peer_on_main,
+            addr,
+            started: Instant::now(),
+        })
+    }
+}
+
+struct Service {
+    snapshot: Arc<Mutex<CoreSnapshot>>,
+    data_dir: PathBuf,
+    node_name: String,
+    requested_port: u16,
+    codec_summary: String,
+    engine: Option<Arc<Engine>>,
+    browser: Option<Browser>,
+    advertiser: Option<Advertiser>,
+    capture_meter: Arc<AudioMeter>,
+    playout_meter: Arc<AudioMeter>,
+    loopback_meter: Arc<AudioMeter>,
+    capture_device: SharedText,
+    playout_device: SharedText,
+    loopback_device: SharedText,
+    wants_broadcast: bool,
+    sending: HashSet<NodeId>,
+    send_pending: HashSet<NodeId>,
+    stop_pending: HashSet<NodeId>,
+    send_failed: HashMap<NodeId, String>,
+    connect_pending: HashSet<String>,
+    disconnect_pending: HashSet<NodeId>,
+    loopback: Option<LoopbackRun>,
+    loopback_pending: bool,
+    loopback_stopping: bool,
+    loopback_phase: String,
+    loopback_error: String,
+    loopback_last_stop_ms: u64,
+    last_error: String,
+    notice: String,
+    selftest: Option<SelfTest>,
+    evidence: Option<EvidenceWriter>,
+}
+
+impl Service {
+    fn new(snapshot: Arc<Mutex<CoreSnapshot>>) -> Self {
+        let selftest = std::env::var("AUDIOLINK_NSH_SELFTEST")
+            .ok()
+            .and_then(|raw| parse_selftest_duration(&raw))
+            .map(|duration| SelfTest {
+                duration,
+                started: false,
+                stopping: false,
+                done: false,
+            });
+        Self {
+            snapshot,
+            data_dir: resolve_data_dir(),
+            node_name: resolve_node_name(),
+            requested_port: resolve_listen_port(),
+            codec_summary: format_codec_summary(&CodecConfig::m1_default()),
+            engine: None,
+            browser: None,
+            advertiser: None,
+            capture_meter: Arc::new(AudioMeter::default()),
+            playout_meter: Arc::new(AudioMeter::default()),
+            loopback_meter: Arc::new(AudioMeter::default()),
+            capture_device: Arc::new(Mutex::new(String::new())),
+            playout_device: Arc::new(Mutex::new(String::new())),
+            loopback_device: Arc::new(Mutex::new(String::new())),
+            wants_broadcast: false,
+            sending: HashSet::new(),
+            send_pending: HashSet::new(),
+            stop_pending: HashSet::new(),
+            send_failed: HashMap::new(),
+            connect_pending: HashSet::new(),
+            disconnect_pending: HashSet::new(),
+            loopback: None,
+            loopback_pending: false,
+            loopback_stopping: false,
+            loopback_phase: "off".into(),
+            loopback_error: String::new(),
+            loopback_last_stop_ms: 0,
+            last_error: String::new(),
+            notice: String::new(),
+            selftest,
+            evidence: EvidenceWriter::open(),
+        }
+    }
+
+    async fn start_engine(&mut self) {
+        let identity_dir = self.data_dir.join("identity");
+        if let Err(error) = std::fs::create_dir_all(&identity_dir) {
+            self.phase_error(format!("创建身份目录失败：{error}"));
+            return;
+        }
+        let capture = capture_factory_windows(
+            Arc::clone(&self.capture_meter),
+            Arc::clone(&self.capture_device),
+        );
+        let playout = playout_factory_windows(
+            Arc::clone(&self.playout_meter),
+            Arc::clone(&self.playout_device),
+            1.0,
+        );
+        let ports: Vec<u16> = if self.requested_port == 0 {
+            vec![0]
+        } else {
+            vec![self.requested_port, 0]
+        };
+        let mut last_error = String::new();
+        for (index, port) in ports.iter().enumerate() {
+            let mut config = EngineConfig::new(self.node_name.clone(), identity_dir.clone());
+            config.listen = SocketAddr::from((Ipv4Addr::UNSPECIFIED, *port));
+            config.codec = CodecConfig::m1_default();
+            config.capture = capture.clone();
+            config.playout = playout.clone();
+            match Engine::start(config).await {
+                Ok(engine) => {
+                    let actual_port = engine.local_addr().port();
+                    if index > 0 && self.requested_port != 0 {
+                        self.notice = format!(
+                            "默认端口 {} 不可用，已改用临时端口 {}",
+                            self.requested_port, actual_port
+                        );
+                    }
+                    let _accept = engine.spawn_accept_loop();
+                    let info = engine.info();
+                    if info.caps.contains(Caps::CAN_SEND) {
+                        let beacon = DiscoveryBeacon::new(
+                            info.id.short(),
+                            info.name.clone(),
+                            info.platform,
+                            info.caps,
+                            actual_port,
+                        );
+                        match Advertiser::start(beacon) {
+                            Ok(advertiser) => self.advertiser = Some(advertiser),
+                            Err(error) => {
+                                append_notice(&mut self.notice, format!("局域网广播不可用：{error}"));
+                            }
+                        }
+                    }
+                    match Browser::start(Some(info.id.short())) {
+                        Ok(browser) => self.browser = Some(browser),
+                        Err(error) => {
+                            append_notice(&mut self.notice, format!("局域网发现不可用：{error}"));
+                        }
+                    }
+                    self.engine = Some(engine);
+                    return;
+                }
+                Err(error) => {
+                    last_error = error.to_string();
+                }
+            }
+        }
+        self.phase_error(format!("引擎启动失败：{last_error}"));
+    }
+
+    fn phase_error(&mut self, message: String) {
+        self.last_error = message;
+    }
+
+    fn handle_command(&mut self, command: Command, internal_tx: &UnboundedSender<Internal>) {
+        match command {
+            Command::SetBroadcast(on) => {
+                self.wants_broadcast = on;
+                self.send_failed.clear();
+                self.last_error.clear();
+            }
+            Command::Connect(text) => {
+                let addr = match parse_connect_addr(&text) {
+                    Ok(addr) => addr,
+                    Err(error) => {
+                        self.last_error = error;
+                        return;
+                    }
+                };
+                let key = addr.to_string();
+                if self.connect_pending.contains(&key) {
+                    return;
+                }
+                let Some(engine) = self.engine.clone() else {
+                    self.last_error = "内核尚未运行，无法连接".into();
+                    return;
+                };
+                self.last_error.clear();
+                self.connect_pending.insert(key.clone());
+                let tx = internal_tx.clone();
+                tokio::spawn(async move {
+                    let result = engine
+                        .connect(addr)
+                        .await
+                        .map_err(|error| error.to_string());
+                    let _ = tx.send(Internal::ConnectDone {
+                        addr: key,
+                        result,
+                    });
+                });
+            }
+            Command::Disconnect(peer_id) => {
+                let Some(engine) = self.engine.clone() else {
+                    self.last_error = "内核尚未运行，无法断开".into();
+                    return;
+                };
+                let trimmed = peer_id.trim();
+                let found = engine
+                    .peers()
+                    .into_iter()
+                    .find(|peer| {
+                        peer.id.to_hex() == trimmed.to_ascii_lowercase()
+                            || peer.id.short() == trimmed.to_ascii_lowercase()
+                    })
+                    .map(|peer| peer.id);
+                let Some(peer) = found else {
+                    self.last_error = format!("未找到该设备会话：{trimmed}");
+                    return;
+                };
+                if self.disconnect_pending.contains(&peer) {
+                    return;
+                }
+                self.last_error.clear();
+                self.disconnect_pending.insert(peer);
+                let tx = internal_tx.clone();
+                tokio::spawn(async move {
+                    let result = engine
+                        .disconnect(peer)
+                        .await
+                        .map_err(|error| error.to_string());
+                    let _ = tx.send(Internal::DisconnectDone { peer, result });
+                });
+            }
+            Command::StartLoopback => self.begin_loopback(internal_tx),
+            Command::StopLoopback => self.stop_loopback(internal_tx),
+        }
+    }
+
+    fn begin_loopback(&mut self, internal_tx: &UnboundedSender<Internal>) {
+        if self.loopback.is_some() || self.loopback_pending || self.loopback_stopping {
+            return;
+        }
+        let Some(engine) = self.engine.clone() else {
+            self.loopback_phase = "error".into();
+            self.loopback_error = "内核尚未运行，无法启动本机回环".into();
+            return;
+        };
+        self.loopback_error.clear();
+        self.loopback_phase = "starting".into();
+        self.loopback_pending = true;
+        let tx = internal_tx.clone();
+        let data_dir = self.data_dir.clone();
+        let meter = Arc::clone(&self.loopback_meter);
+        let label: SharedText = Arc::clone(&self.loopback_device);
+        if let Ok(mut slot) = label.lock() {
+            slot.clear();
+        }
+        let node_name = self.node_name.clone();
+        let main_id = engine.info().id;
+        tokio::spawn(async move {
+            let result =
+                start_loopback_task(engine, main_id, data_dir, meter, label, node_name).await;
+            let _ = tx.send(Internal::LoopbackStarted { result });
+        });
+    }
+
+    fn stop_loopback(&mut self, internal_tx: &UnboundedSender<Internal>) {
+        if self.loopback_stopping {
+            return;
+        }
+        let Some(run) = self.loopback.take() else {
+            return;
+        };
+        self.loopback_stopping = true;
+        self.loopback_phase = "stopping".into();
+        self.sending.remove(&run.peer_on_main);
+        self.send_pending.remove(&run.peer_on_main);
+        self.stop_pending.remove(&run.peer_on_main);
+        self.send_failed.remove(&run.peer_on_main);
+        let Some(engine) = self.engine.clone() else {
+            self.loopback_stopping = false;
+            self.loopback_phase = "error".into();
+            self.loopback_error = "内核已停止，无法关闭回环对端".into();
+            return;
+        };
+        let tx = internal_tx.clone();
+        tokio::spawn(async move {
+            let started = Instant::now();
+            let _ = engine.stop_send(run.peer_on_main).await;
+            let _ = engine.disconnect(run.peer_on_main).await;
+            run.engine.shutdown().await;
+            let stop_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let _ = tx.send(Internal::LoopbackStopped {
+                result: Ok(stop_ms),
+            });
+        });
+    }
+
+    fn handle_internal(&mut self, event: Internal) {
+        match event {
+            Internal::ConnectDone { addr, result } => {
+                self.connect_pending.remove(&addr);
+                match result {
+                    Ok(_) => self.last_error.clear(),
+                    Err(error) => self.last_error = format!("连接 {addr} 失败：{error}"),
+                }
+            }
+            Internal::SendStarted { peer, result } => {
+                self.send_pending.remove(&peer);
+                match result {
+                    Ok(()) => {
+                        self.sending.insert(peer);
+                        self.send_failed.remove(&peer);
+                    }
+                    Err(error) => {
+                        self.send_failed.insert(peer, error.clone());
+                        self.last_error = format!("开始广播失败：{error}");
+                    }
+                }
+            }
+            Internal::SendStopped { peer, result } => {
+                self.stop_pending.remove(&peer);
+                self.sending.remove(&peer);
+                if let Err(error) = result {
+                    self.last_error = format!("停止发送失败：{error}");
+                }
+            }
+            Internal::DisconnectDone { peer, result } => {
+                self.disconnect_pending.remove(&peer);
+                match result {
+                    Ok(_) => {
+                        self.sending.remove(&peer);
+                        self.send_pending.remove(&peer);
+                        self.stop_pending.remove(&peer);
+                        self.send_failed.remove(&peer);
+                    }
+                    Err(error) => self.last_error = format!("断开失败：{error}"),
+                }
+            }
+            Internal::LoopbackStarted { result } => {
+                self.loopback_pending = false;
+                match result {
+                    Ok(run) => {
+                        self.sending.insert(run.peer_on_main);
+                        self.loopback = Some(run);
+                        self.loopback_phase = "running".into();
+                        self.loopback_error.clear();
+                    }
+                    Err(error) => {
+                        self.loopback_phase = "error".into();
+                        self.loopback_error = error;
+                    }
+                }
+            }
+            Internal::LoopbackStopped { result } => {
+                self.loopback_stopping = false;
+                match result {
+                    Ok(stop_ms) => {
+                        self.loopback_phase = "off".into();
+                        self.loopback_last_stop_ms = stop_ms;
+                    }
+                    Err(error) => {
+                        self.loopback_phase = "error".into();
+                        self.loopback_error = error;
+                    }
+                }
+            }
+        }
+    }
+
+    fn tick(&mut self, internal_tx: &UnboundedSender<Internal>) {
+        self.tick_selftest(internal_tx);
+        self.reconcile(internal_tx);
+    }
+
+    fn tick_selftest(&mut self, internal_tx: &UnboundedSender<Internal>) {
+        let Some(selftest) = self.selftest.as_ref() else {
+            return;
+        };
+        if selftest.done {
+            return;
+        }
+        if !selftest.started {
+            if self.engine.is_some() {
+                if let Some(selftest) = self.selftest.as_mut() {
+                    selftest.started = true;
+                }
+                self.begin_loopback(internal_tx);
+            }
+            return;
+        }
+        if selftest.stopping {
+            if self.loopback.is_none() && !self.loopback_pending && !self.loopback_stopping {
+                if let Some(selftest) = self.selftest.as_mut() {
+                    selftest.done = true;
+                }
+            }
+            return;
+        }
+        let duration = selftest.duration;
+        let elapsed = self
+            .loopback
+            .as_ref()
+            .map(|run| run.started.elapsed())
+            .unwrap_or_default();
+        let failed = self.loopback_phase == "error";
+        if elapsed >= duration || failed {
+            if let Some(selftest) = self.selftest.as_mut() {
+                selftest.stopping = true;
+            }
+            if self.loopback.is_some() {
+                self.stop_loopback(internal_tx);
+            }
+        }
+    }
+
+    fn reconcile(&mut self, internal_tx: &UnboundedSender<Internal>) {
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        let peers = engine.peers();
+        let live: HashSet<NodeId> = peers.iter().map(|peer| peer.id).collect();
+        self.sending.retain(|id| live.contains(id));
+        self.send_pending.retain(|id| live.contains(id));
+        self.stop_pending.retain(|id| live.contains(id));
+        self.send_failed.retain(|id, _| live.contains(id));
+        let loopback_id = self.loopback.as_ref().map(|run| run.peer_on_main);
+
+        for peer in &peers {
+            if Some(peer.id) == loopback_id {
+                continue;
+            }
+            let desired = self.wants_broadcast && peer.state.is_streaming();
+            if desired {
+                if !self.sending.contains(&peer.id)
+                    && !self.send_pending.contains(&peer.id)
+                    && !self.stop_pending.contains(&peer.id)
+                    && !self.send_failed.contains_key(&peer.id)
+                {
+                    self.send_pending.insert(peer.id);
+                    let engine = Arc::clone(&engine);
+                    let tx = internal_tx.clone();
+                    let id = peer.id;
+                    tokio::spawn(async move {
+                        let result = engine.start_send(id).await.map_err(|error| error.to_string());
+                        let _ = tx.send(Internal::SendStarted { peer: id, result });
+                    });
+                }
+            } else if self.sending.contains(&peer.id) && !self.stop_pending.contains(&peer.id) {
+                self.stop_pending.insert(peer.id);
+                let engine = Arc::clone(&engine);
+                let tx = internal_tx.clone();
+                let id = peer.id;
+                tokio::spawn(async move {
+                    let result = engine.stop_send(id).await.map_err(|error| error.to_string());
+                    let _ = tx.send(Internal::SendStopped { peer: id, result });
+                });
+            }
+        }
+    }
+
+    fn refresh_snapshot(&mut self) {
+        let mut next = CoreSnapshot {
+            phase: if self.engine.is_some() { "running" } else { "error" }.into(),
+            node_name: self.node_name.clone(),
+            codec_summary: self.codec_summary.clone(),
+            capture_backend: if cfg!(windows) {
+                "wasapi-loopback".into()
+            } else {
+                "none".into()
+            },
+            playout_backend: if cfg!(windows) {
+                "wasapi-render".into()
+            } else {
+                "none".into()
+            },
+            broadcasting: self.wants_broadcast,
+            error: self.last_error.clone(),
+            notice: self.notice.clone(),
+            updated_unix_ms: unix_ms(),
+            ..CoreSnapshot::default()
+        };
+        next.capture_device = lock_text(&self.capture_device);
+        next.playout_device = lock_text(&self.playout_device);
+        next.capture = self.capture_meter.take_snapshot();
+        next.playout = self.playout_meter.take_snapshot();
+        let loopback_meter = self.loopback_meter.take_snapshot();
+
+        if let Some(engine) = &self.engine {
+            let info = engine.info();
+            next.node_name = info.name.clone();
+            next.node_id_short = info.id.short();
+            next.node_id_hex = info.id.to_hex();
+            next.platform = info.platform.as_str().to_string();
+            next.listen_addr = engine.local_addr().to_string();
+            next.lan_addr = engine
+                .lan_addrs()
+                .first()
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            next.proto_version = format!("0x{:04X}", info.proto_version);
+
+            let loopback_id = self.loopback.as_ref().map(|run| run.peer_on_main);
+            let mut peers = Vec::new();
+            let mut primary: Option<(u8, PeerSnapshot, StreamStats)> = None;
+            for status in engine.peers() {
+                let is_loopback = Some(status.id) == loopback_id;
+                let streaming = status.state.is_streaming();
+                let sending = self.sending.contains(&status.id);
+                // Sender side: the peer's 1 Hz STREAM_STATS carries its playout
+                // buffer/underrun/loss view; local telemetry carries RTT/bitrate.
+                // Receiver side: local telemetry is the playout view.
+                let stats = effective_stats(engine, status.id, status.stats, sending);
+                let breakdown = engine.underrun_breakdown(status.id).unwrap_or_default();
+                let snapshot = PeerSnapshot {
+                    id_short: status.id.short(),
+                    id_hex: status.id.to_hex(),
+                    name: status.name.clone(),
+                    addr: status.addr.to_string(),
+                    state: status.state.name().to_string(),
+                    streaming,
+                    sending,
+                    is_loopback,
+                    negotiated_frame_ms: u32::from(engine.negotiated_frame_ms(status.id).unwrap_or(0)),
+                    rtt_us: stats.rtt_us,
+                    jitter_us: stats.jitter_us,
+                    jitter_p95_us: stats.jitter_p95_us,
+                    loss_pct_x100: u32::from(stats.loss_pct_x100),
+                    bitrate_bps: stats.bitrate_bps,
+                    buffer_level_us: stats.buffer_level_us,
+                    underruns: stats.underruns,
+                    plc_count: stats.plc_count,
+                    late_drops: stats.late_drops,
+                    e2e_latency_us: stats.e2e_latency_us,
+                    depth_drops: engine.depth_drops(status.id).unwrap_or(0),
+                    schedule_slips: breakdown.schedule_slips,
+                    queue_rejects: breakdown.queue_rejects,
+                    stream_id: stats.stream_id,
+                };
+                if streaming {
+                    let priority = match (sending, is_loopback) {
+                        (true, false) => 4,
+                        (true, true) => 3,
+                        (false, false) => 2,
+                        (false, true) => 1,
+                    };
+                    if primary.as_ref().is_none_or(|(best, _, _)| priority > *best) {
+                        primary = Some((priority, snapshot.clone(), stats));
+                    }
+                }
+                peers.push(snapshot);
+            }
+            peers.sort_by(|left, right| {
+                let rank = |peer: &PeerSnapshot| {
+                    if peer.is_loopback {
+                        2
+                    } else if peer.streaming {
+                        0
+                    } else {
+                        1
+                    }
+                };
+                rank(left)
+                    .cmp(&rank(right))
+                    .then_with(|| left.name.cmp(&right.name))
+                    .then_with(|| left.id_short.cmp(&right.id_short))
+            });
+
+            next.broadcast_targets = peers
+                .iter()
+                .filter(|peer| peer.sending && peer.streaming && !peer.is_loopback)
+                .count() as u32;
+            next.streaming_peers = peers
+                .iter()
+                .filter(|peer| peer.streaming && !peer.is_loopback)
+                .count() as u32;
+            next.receiving = peers
+                .iter()
+                .any(|peer| peer.streaming && !peer.sending && !peer.is_loopback);
+            let loopback_streaming = peers
+                .iter()
+                .any(|peer| peer.is_loopback && peer.streaming && peer.sending);
+            next.audio_flowing =
+                next.broadcast_targets > 0 || loopback_streaming || next.receiving;
+            next.capture_active = !self.sending.is_empty();
+
+            if let Some((_, peer, stats)) = primary {
+                next.metrics = MetricsSnapshot {
+                    has_stream: true,
+                    peer_id_short: peer.id_short.clone(),
+                    peer_name: if peer.is_loopback {
+                        String::new()
+                    } else {
+                        peer.name.clone()
+                    },
+                    rtt_us: stats.rtt_us,
+                    jitter_us: stats.jitter_us,
+                    jitter_p95_us: stats.jitter_p95_us,
+                    loss_pct_x100: u32::from(stats.loss_pct_x100),
+                    bitrate_bps: stats.bitrate_bps,
+                    buffer_level_us: stats.buffer_level_us,
+                    underruns: stats.underruns,
+                    plc_count: stats.plc_count,
+                    late_drops: stats.late_drops,
+                    e2e_latency_us: stats.e2e_latency_us,
+                    frame_ms: u32::from(stats.codec.frame_ms),
+                    channels: u32::from(stats.codec.channels),
+                    stream_id: stats.stream_id,
+                };
+            }
+            next.peers = peers;
+        }
+
+        if let Some(browser) = &self.browser {
+            match browser.hosts() {
+                Ok(hosts) => {
+                    next.discovered = hosts
+                        .into_iter()
+                        .map(|host| {
+                            let connected = next.peers.iter().any(|peer| peer.addr == host.addr);
+                            DiscoveredSnapshot {
+                                id_short: host.id_short,
+                                name: host.name,
+                                addr: host.addr,
+                                platform: host.platform,
+                                compatible: host.compatible,
+                                connected,
+                            }
+                        })
+                        .collect();
+                }
+                Err(error) => append_notice(&mut next.notice, format!("发现服务读取失败：{error}")),
+            }
+        }
+
+        let elapsed_ms = self
+            .loopback
+            .as_ref()
+            .map(|run| u64::try_from(run.started.elapsed().as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0);
+        next.loopback = LoopbackSnapshot {
+            active: self.loopback.is_some(),
+            phase: self.loopback_phase.clone(),
+            elapsed_ms,
+            peer_addr: self
+                .loopback
+                .as_ref()
+                .map(|run| run.addr.to_string())
+                .unwrap_or_default(),
+            error: self.loopback_error.clone(),
+            last_stop_ms: self.loopback_last_stop_ms,
+            played_frames: loopback_meter.frames,
+            playout_peak: loopback_meter.peak,
+            playout_device: lock_text(&self.loopback_device),
+        };
+
+        if let Some(evidence) = self.evidence.as_mut() {
+            evidence.write(&next);
+        }
+        store_snapshot(&self.snapshot, next);
+    }
+}
+
+fn lock_text(slot: &SharedText) -> String {
+    slot.lock().map(|guard| guard.clone()).unwrap_or_default()
+}
+
+/// Merges local telemetry with the peer's latest 1 Hz `STREAM_STATS`.
+///
+/// On the sending side the receiver's report is the one with playout buffer,
+/// underruns, loss and e2e; local telemetry provides RTT/bitrate. On the
+/// receiving side local telemetry is the playout view and the peer report only
+/// fills missing RTT/bitrate. Stale peer reports are ignored.
+fn effective_stats(
+    engine: &Engine,
+    id: NodeId,
+    fallback: StreamStats,
+    sending: bool,
+) -> StreamStats {
+    let local = engine.telemetry(id).unwrap_or(fallback);
+    let remote = engine.fresh_peer_stats(id, Duration::from_secs(5));
+    match (sending, remote) {
+        (true, Some(remote)) => {
+            let mut merged = remote;
+            if local.rtt_us > 0 {
+                merged.rtt_us = local.rtt_us;
+            }
+            if merged.bitrate_bps == 0 {
+                merged.bitrate_bps = local.bitrate_bps;
+            }
+            if merged.stream_id == 0 {
+                merged.stream_id = local.stream_id;
+            }
+            if merged.codec.frame_ms == 0 {
+                merged.codec = local.codec;
+            }
+            merged
+        }
+        (false, Some(remote)) => {
+            let mut merged = local;
+            if merged.rtt_us == 0 {
+                merged.rtt_us = remote.rtt_us;
+            }
+            if merged.bitrate_bps == 0 {
+                merged.bitrate_bps = remote.bitrate_bps;
+            }
+            if merged.codec.frame_ms == 0 {
+                merged.codec = remote.codec;
+            }
+            merged
+        }
+        (_, None) => local,
+    }
+}
+
+fn append_notice(slot: &mut String, message: String) {
+    if slot.is_empty() {
+        *slot = message;
+    } else {
+        slot.push_str("；");
+        slot.push_str(&message);
+    }
+}
+
+async fn run_service(
+    mut command_rx: UnboundedReceiver<Command>,
+    snapshot: Arc<Mutex<CoreSnapshot>>,
+) {
+    let (internal_tx, mut internal_rx) = unbounded_channel::<Internal>();
+    let mut service = Service::new(Arc::clone(&snapshot));
+    service.start_engine().await;
+    service.tick(&internal_tx);
+    service.refresh_snapshot();
+
+    let mut ticker = tokio::time::interval(Duration::from_millis(200));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            command = command_rx.recv() => {
+                match command {
+                    Some(command) => service.handle_command(command, &internal_tx),
+                    None => break,
+                }
+            }
+            event = internal_rx.recv() => {
+                if let Some(event) = event {
+                    service.handle_internal(event);
+                }
+            }
+            _ = ticker.tick() => {}
+        }
+        service.tick(&internal_tx);
+        service.refresh_snapshot();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Tests assert; panic on failure is normal test behaviour.
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+
+    #[test]
+    fn connect_addr_defaults_to_quic_port() {
+        assert_eq!(
+            parse_connect_addr("192.168.3.21"),
+            Ok("192.168.3.21:58290".parse().unwrap())
+        );
+        assert_eq!(
+            parse_connect_addr(" 192.168.3.21:60000 "),
+            Ok("192.168.3.21:60000".parse().unwrap())
+        );
+        assert!(parse_connect_addr("").is_err());
+        assert!(parse_connect_addr("not-an-ip").is_err());
+    }
+
+    #[test]
+    fn selftest_duration_accepts_plain_and_prefixed_seconds() {
+        assert_eq!(parse_selftest_duration("15"), Some(Duration::from_secs(15)));
+        assert_eq!(
+            parse_selftest_duration("loopback:8"),
+            Some(Duration::from_secs(8))
+        );
+        assert_eq!(parse_selftest_duration("loopback:0"), Some(Duration::from_secs(1)));
+        assert_eq!(parse_selftest_duration(""), None);
+        assert_eq!(parse_selftest_duration("fast"), None);
+    }
+
+    #[test]
+    fn codec_summary_uses_real_config_values() {
+        let default = CodecConfig::m1_default();
+        assert_eq!(
+            format_codec_summary(&default),
+            "48 kHz · 2 ch · Opus 160 kbps · 20 ms"
+        );
+        let low_delay = CodecConfig::m1_low_delay_tight();
+        assert_eq!(
+            format_codec_summary(&low_delay),
+            "48 kHz · 2 ch · Opus 160 kbps · 10 ms"
+        );
+    }
+
+    #[test]
+    fn terminated_snapshot_before_start_is_honest() {
+        let snapshot = CoreSnapshot::default();
+        assert_eq!(snapshot.phase, "");
+        assert!(!snapshot.metrics.has_stream);
+        assert!(!snapshot.audio_flowing);
+        assert!(snapshot.peers.is_empty());
+    }
+
+    fn wait_until(timeout: Duration, check: impl Fn(&CoreSnapshot) -> bool) -> CoreSnapshot {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let snap = snapshot();
+            if check(&snap) {
+                return snap;
+            }
+            assert!(Instant::now() < deadline, "timed out; last snapshot: {snap:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Real WASAPI capture → Opus → QUIC → WASAPI render loopback (manual run).
+    #[test]
+    #[ignore = "requires a real Windows WASAPI endpoint"]
+    fn loopback_real_wasapi() {
+        ensure_service();
+        wait_until(Duration::from_secs(15), |s| s.phase == "running");
+        start_loopback();
+        let running = wait_until(Duration::from_secs(10), |s| {
+            s.loopback.phase == "running" || s.loopback.phase == "error"
+        });
+        assert_eq!(running.loopback.phase, "running", "{}", running.loopback.error);
+        let with_stream = wait_until(Duration::from_secs(8), |s| s.metrics.has_stream);
+        std::thread::sleep(Duration::from_secs(3));
+        let live = snapshot();
+        println!("{}", serde_json::to_string(&live).unwrap());
+        assert!(with_stream.metrics.has_stream || live.metrics.has_stream);
+        assert!(live.capture.frames > 0, "capture delivered no frames");
+        assert!(
+            live.loopback.played_frames > 0,
+            "loopback playout wrote no frames"
+        );
+        stop_loopback();
+        let stopped = wait_until(Duration::from_secs(10), |s| {
+            s.loopback.phase == "off" || s.loopback.phase == "error"
+        });
+        assert_eq!(stopped.loopback.phase, "off", "{}", stopped.loopback.error);
+        assert!(stopped.loopback.last_stop_ms > 0);
+    }
+}

@@ -4,9 +4,17 @@ app.name:
   en: AudioLink
   zh-CN: AudioLink
 
-app.prototype:
-  en: Prototype · demo data
-  zh-CN: 原型 · 模拟数据
+app.badge_ready:
+  en: Local core
+  zh-CN: 本机内核
+
+app.badge_starting:
+  en: Starting core…
+  zh-CN: 内核启动中…
+
+app.badge_error:
+  en: Core unavailable
+  zh-CN: 内核不可用
 
 nav.broadcast:
   en: Broadcast
@@ -16,65 +24,61 @@ nav.receive:
   en: Receive
   zh-CN: 接收
 
-nav.activity:
-  en: Activity
-  zh-CN: 活动
-
-nav.settings:
-  en: Settings
-  zh-CN: 设置
-
 node.local:
-  en: Living room PC
-  zh-CN: 客厅电脑
+  en: Local node
+  zh-CN: 本机节点
 
-node.localMeta:
-  en: Local host · LAN 192.168.3.10
-  zh-CN: 本机主机 · 192.168.3.10
+node.address:
+  en: Address
+  zh-CN: 本机地址
 
-source.label:
-  en: Source
-  zh-CN: 音源
+node.identity:
+  en: Fingerprint
+  zh-CN: 节点指纹
+
+node.starting:
+  en: Starting…
+  zh-CN: 正在启动…
 
 source.system:
   en: System audio
   zh-CN: 系统声音
 
-source.meta:
-  en: 48 kHz · Stereo · Opus 160 kbps
-  zh-CN: 48 kHz · 立体声 · Opus 160 kbps
-
-status.live:
+status.broadcasting:
   en: Broadcasting to %{count} devices
   zh-CN: 正在广播给 %{count} 台设备
+
+status.waiting_peer:
+  en: Broadcast armed · waiting for a peer
+  zh-CN: 已开启广播 · 等待对端
+
+status.waiting_host:
+  en: Waiting for a host to broadcast
+  zh-CN: 等待主机开始广播
 
 status.paused:
   en: Paused · connections kept
   zh-CN: 已暂停 · 连接保持
 
+status.idle:
+  en: Not broadcasting
+  zh-CN: 未在广播
+
+status.loopback:
+  en: Local loopback · real audio path
+  zh-CN: 本机回环中 · 真实音频链路
+
 status.receiving:
   en: Receiving from %{name}
   zh-CN: 正在接收 %{name}
-
-status.waiting:
-  en: Waiting for a host on your network
-  zh-CN: 等待局域网主机推流
-
-action.pause:
-  en: Pause broadcast
-  zh-CN: 暂停广播
 
 action.start:
   en: Start broadcast
   zh-CN: 开始广播
 
-action.receive:
-  en: Preview receiving
-  zh-CN: 模拟接收客厅电脑
-
-action.stopReceive:
-  en: Stop receiving
-  zh-CN: 停止接收
+action.pause:
+  en: Pause broadcast
+  zh-CN: 暂停广播
 
 metric.rtt:
   en: Round trip
@@ -92,6 +96,18 @@ metric.underruns:
   en: Underruns
   zh-CN: 欠载
 
+metric.empty:
+  en: No active stream
+  zh-CN: 尚无活动流
+
+metric.peer:
+  en: Active stream · %{name}
+  zh-CN: 当前流 · %{name}
+
+metric.meta:
+  en: "%{bitrate} · %{frame} ms frame"
+  zh-CN: "%{bitrate} · %{frame} ms 帧"
+
 devices.title:
   en: Connected devices
   zh-CN: 已连接设备
@@ -100,50 +116,154 @@ devices.count:
   en: "%{count} devices"
   zh-CN: "%{count} 台"
 
-devices.listening:
-  en: Receiving
-  zh-CN: 正在接收
+devices.none_title:
+  en: No connected devices yet
+  zh-CN: 尚未连接设备
 
-devices.offline:
-  en: Offline
-  zh-CN: 未连接
+devices.none_body:
+  en: Other AudioLink nodes on the same network appear below and can connect; inbound connections are accepted automatically.
+  zh-CN: 同一局域网的其它 AudioLink 节点会出现在下方并可发起连接；本机也会自动接受入站连接。
 
-devices.paused:
-  en: Connected · paused
-  zh-CN: 已连接 · 暂停
+devices.disconnect:
+  en: Disconnect
+  zh-CN: 断开
 
-receive.emptyTitle:
-  en: No active stream
-  zh-CN: 暂无音频流
+devices.state_streaming:
+  en: Streaming
+  zh-CN: 正在传输
 
-receive.emptyBody:
-  en: When a host on the same network starts broadcasting, it appears here. You can connect without a pairing code.
-  zh-CN: 同一局域网内的主机开始广播后会显示在这里，无需配对码即可连接。
+devices.state_degraded:
+  en: Degraded link
+  zh-CN: 链路降级
 
-a11y.ribbon:
-  en: Audio level ribbon, demo data
-  zh-CN: 音频电平声纹带，演示数据
+devices.state_reconnecting:
+  en: Reconnecting
+  zh-CN: 重连中
+
+devices.state_failed:
+  en: Connection failed
+  zh-CN: 连接失败
+
+devices.state_handshaking:
+  en: Handshaking
+  zh-CN: 正在握手
+
+devices.state_idle:
+  en: Idle
+  zh-CN: 空闲
+
+devices.loopback_name:
+  en: Local loopback peer
+  zh-CN: 本机回环对端
+
+discovered.title:
+  en: Discovered devices
+  zh-CN: 发现的设备
+
+discovered.connect:
+  en: Connect
+  zh-CN: 连接
+
+discovered.connected:
+  en: Connected
+  zh-CN: 已连接
+
+discovered.incompatible:
+  en: Incompatible version
+  zh-CN: 协议不兼容
+
+discovered.none:
+  en: No other nodes discovered on the local network yet.
+  zh-CN: 尚未发现同一局域网的其它节点。
+
+loopback.title:
+  en: Local loopback check
+  zh-CN: 本机回环验证
+
+loopback.body:
+  en: Captures this PC's system output through WASAPI loopback, sends it over Opus/QUIC to a loopback peer, and plays it back through WASAPI render. Use it to verify the real audio path on one machine.
+  zh-CN: 通过 WASAPI 回环采集本机系统输出，经 Opus 编码 / QUIC 回环发送到回环对端，再由 WASAPI 输出播放；用于单机验证真实音频链路。
+
+loopback.start:
+  en: Start local loopback
+  zh-CN: 开始本机回环
+
+loopback.stop:
+  en: Stop local loopback
+  zh-CN: 停止本机回环
+
+loopback.starting:
+  en: Starting local loopback…
+  zh-CN: 正在启动本机回环…
+
+loopback.stopping:
+  en: Stopping local loopback…
+  zh-CN: 正在停止本机回环…
+
+loopback.active:
+  en: "Local loopback running · %{seconds} s · captured %{frames} frames · played %{played} frames"
+  zh-CN: "本机回环传输中 · %{seconds} s · 已采集 %{frames} 帧 · 已播放 %{played} 帧"
+
+loopback.stopped:
+  en: "Local loopback stopped · audio threads exited in %{ms} ms"
+  zh-CN: "本机回环已停止 · 音频线程收尾耗时 %{ms} ms"
+
+loopback.off:
+  en: Local loopback is not running.
+  zh-CN: 本机回环未运行。
+
+loopback.error:
+  en: "Local loopback failed: %{error}"
+  zh-CN: "本机回环失败：%{error}"
+
+loopback.peer_name:
+  en: Local loopback peer
+  zh-CN: 本机回环对端
+
+receive.empty_title:
+  en: Not receiving
+  zh-CN: 未在接收
+
+receive.empty_body:
+  en: When a host on the same network starts broadcasting and connects to this node, its audio plays automatically through this PC's WASAPI output.
+  zh-CN: 同一局域网的主机开始广播并连接本机后，音频会自动通过本机 WASAPI 输出播放。
+
+receive.playing:
+  en: Playing through this PC's WASAPI output
+  zh-CN: 正在通过本机 WASAPI 播放
+
+receive.output:
+  en: "Output · %{device}"
+  zh-CN: "输出设备 · %{device}"
+
+receive.auto_note:
+  en: Playback uses the system default WASAPI output.
+  zh-CN: 播放自动使用系统默认 WASAPI 输出。
+
+receive.frames:
+  en: "%{frames} frames played"
+  zh-CN: "已播放 %{frames} 帧"
+
+a11y.ribbon_live:
+  en: Audio level ribbon, audio flowing
+  zh-CN: 音频电平声纹带，音频正在流动
+
+a11y.ribbon_idle:
+  en: Audio level ribbon, quiet
+  zh-CN: 音频电平声纹带，当前静止
 
 a11y.tabs:
   en: Main navigation
   zh-CN: 主导航
 
-footer.demo:
-  en: M0 prototype. The audio pipeline is not connected; metrics and devices are demo data.
-  zh-CN: M0 原型，音频链路尚未接入；指标与设备为演示数据。
-
 footer.protocol:
-  en: "From audiolink-types: %{summary}"
+  en: "Protocol constants from audiolink-types: %{summary}"
   zh-CN: "协议常量来自 audiolink-types：%{summary}"
 
-device.livingRoom:
-  en: Living room speaker
-  zh-CN: 客厅音箱
+footer.realtime:
+  en: Node, peer, telemetry and audio state come from the local Rust core (audiolink-engine). Missing readings show “—”.
+  zh-CN: 节点、对端、遥测与音频状态来自本机 Rust 内核（audiolink-engine）；没有读数时显示“—”。
 
-device.study:
-  en: Study phone
-  zh-CN: 书房手机
-
-device.bedroom:
-  en: Bedroom tablet
-  zh-CN: 卧室平板
+errors.title:
+  en: Operation failed
+  zh-CN: 操作失败

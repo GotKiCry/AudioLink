@@ -1,8 +1,10 @@
 import { Canvas, cleanup, effect, reduceMotion, signal, token } from "nsh";
 
 export interface SignalRibbonProps {
-  /** Whether audio is flowing; drives both the level and the motion. */
+  /** Whether a real audio stream is flowing; drives the color and motion. */
   live: boolean;
+  /** Real capture/playout peak (linear 0..1) from the latest core snapshot. */
+  level: number;
   /** Height in points. */
   height: number;
   /** Screen-reader label; the canvas is a meaningful image of the audio state. */
@@ -11,15 +13,16 @@ export interface SignalRibbonProps {
 
 /**
  * Signal Ribbon: the single signature element of the AudioLink console.
- * A mono waveform band in the "signal" token, flat and quiet when paused.
- * All levels are deterministic mock values; no microphone or audio pipeline
- * is connected in M0.
+ * A mono waveform band in the "signal" token. Paused or silent streams stay
+ * flat and quiet; the amplitude follows the real sample peak from the core's
+ * capture/playout meters. Motion stops when the stream is not flowing, when
+ * the level is silent, or when the system asks for reduced motion.
  */
 export function SignalRibbon(props: SignalRibbonProps) {
   const phase = signal(0);
 
   effect(() => {
-    if (!props.live || reduceMotion()) return;
+    if (!props.live || props.level <= 0.0005 || reduceMotion()) return;
     const timer = setInterval(() => phase.update((n) => (n + 1) % 100000), 90);
     cleanup(() => clearInterval(timer));
   });
@@ -32,6 +35,7 @@ export function SignalRibbon(props: SignalRibbonProps) {
       accessibilityLabel={props.label}
       draw={(cx, { width, height }) => {
         const live = props.live;
+        const level = Math.max(0, Math.min(1, props.level));
         const p = phase();
         const signalColor = token("signal");
         const quietColor = token("muted-foreground");
@@ -50,17 +54,19 @@ export function SignalRibbon(props: SignalRibbonProps) {
         const count = Math.max(28, Math.floor(width / 9));
         const step = width / count;
         const barWidth = Math.max(2, Math.min(4, step * 0.42));
+        const moving = live && level > 0.0005 && !reduceMotion();
 
         for (let i = 0; i < count; i += 1) {
           const u = i / (count - 1);
           const edges = Math.min(1, Math.min(u * 9, (1 - u) * 9));
           let amplitude: number;
 
-          if (live) {
+          if (live && level > 0.0005) {
             const a = Math.sin(u * 23.0 + p * 0.37);
             const b = Math.sin(u * 7.3 - p * 0.21);
             const c = Math.sin(u * 51.0 + p * 0.11);
-            amplitude = (0.18 + 0.52 * Math.abs(a * 0.55 + b * 0.35 + c * 0.1)) * edges;
+            const shape = moving ? a * 0.55 + b * 0.35 + c * 0.1 : a * 0.55 + b * 0.35;
+            amplitude = (0.06 + 0.62 * level * Math.abs(shape)) * edges;
           } else {
             amplitude = 0.025 + 0.012 * Math.abs(Math.sin(u * 40.0));
           }

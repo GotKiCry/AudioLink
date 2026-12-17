@@ -4,77 +4,256 @@ import {
   Text,
   View,
   computed,
+  cleanup,
+  effect,
   mount,
   signal,
   windowSize,
 } from "nsh";
 import { Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
-import { Bridge } from "audiolink-nsh-bridge";
+import { Bridge, Core } from "audiolink-nsh-bridge";
 import { isWideWidth, type } from "./src/design";
+import {
+  formatFrames,
+  formatSeconds,
+  kbpsFromBps,
+  msFromUs,
+  percentFromX100,
+  ribbonLevel,
+} from "./src/format";
 import { SignalRibbon } from "./src/ui/SignalRibbon";
 
 type ViewId = "broadcast" | "receive";
 
 const buttonPrimary =
-  "items-center justify-center rounded-(--radius-control) bg-primary active:bg-primary/90 hover:bg-primary/95 focus-visible:ring-2 focus-visible:ring-ring";
+  "items-center justify-center rounded-(--radius-control) bg-primary active:bg-primary/90 hover:bg-primary/95 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 const buttonSecondary =
-  "items-center justify-center rounded-(--radius-control) bg-secondary active:opacity-80 hover:opacity-95 focus-visible:ring-2 focus-visible:ring-ring";
+  "items-center justify-center rounded-(--radius-control) bg-secondary active:opacity-80 hover:opacity-95 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 const navRow =
   "h-8 flex-row items-center rounded-[8px] px-3 hover:bg-muted active:bg-accent focus-visible:ring-2 focus-visible:ring-ring";
+const rowButton =
+  "h-11 md:h-7 flex-row items-center px-3 hover:bg-muted active:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 
 function App() {
   const view = signal<ViewId>("broadcast");
-  const broadcasting = signal(true);
-  const receiving = signal(false);
   const wide = computed(() => isWideWidth(windowSize().width));
+  Core.start();
+  const snapshot = signal(Core.snapshot());
   const protocolSummary = Bridge.protocolConstants();
 
-  const metrics = computed(() => [
-    { id: "rtt", label: t("metric.rtt"), value: "12 ms" },
-    { id: "loss", label: t("metric.loss"), value: "0.02%" },
-    { id: "buffer", label: t("metric.buffer"), value: "40 ms" },
-    { id: "underruns", label: t("metric.underruns"), value: "0" },
-  ]);
+  effect(() => {
+    const timer = setInterval(() => snapshot.set(Core.snapshot()), 250);
+    cleanup(() => clearInterval(timer));
+  });
 
-  const devices = computed(() => [
-    {
-      id: "living-room",
-      name: t("device.livingRoom"),
-      detail: "Android 16 · 192.168.3.21",
-      online: true,
-    },
-    {
-      id: "study",
-      name: t("device.study"),
-      detail: "Android 16 · 192.168.3.42",
-      online: true,
-    },
-    {
-      id: "bedroom",
-      name: t("device.bedroom"),
-      detail: "Android 15 · 192.168.3.77",
-      online: false,
-    },
-  ]);
+  const toggleBroadcast = () => {
+    Core.setBroadcast(!snapshot().broadcasting);
+    snapshot.set(Core.snapshot());
+  };
+  const toggleLoopback = () => {
+    if (snapshot().loopback.active || snapshot().loopback.phase === "running") {
+      Core.stopLoopback();
+    } else {
+      Core.startLoopback();
+    }
+    snapshot.set(Core.snapshot());
+  };
 
-  const toggleBroadcast = () => broadcasting.update((on) => !on);
-  const toggleReceive = () => receiving.update((on) => !on);
+  const audioLevel = computed(() => {
+    const s = snapshot();
+    return ribbonLevel(
+      Math.max(s.capture.peak, s.playout.peak, s.loopback.playoutPeak),
+    );
+  });
+
+  const statusText = computed(() => {
+    const s = snapshot();
+    if (s.phase === "starting" || s.phase === "stopped" || s.phase === "") {
+      return t("app.badge_starting");
+    }
+    if (s.phase === "error") return t("app.badge_error");
+    if (s.loopback.active) return t("status.loopback");
+    if (s.receiving) {
+      const incoming = s.peers.find(
+        (peer) => peer.streaming && !peer.sending && !peer.isLoopback,
+      );
+      return t("status.receiving", {
+        name: incoming ? incoming.name || incoming.addr : "—",
+      });
+    }
+    if (s.broadcasting) {
+      if (s.broadcastTargets > 0) {
+        return t("status.broadcasting", { count: s.broadcastTargets });
+      }
+      return t("status.waiting_peer");
+    }
+    return s.peers.length > 0 ? t("status.paused") : t("status.idle");
+  });
+
+  const statusLive = computed(() => {
+    const s = snapshot();
+    return s.audioFlowing && s.phase === "running";
+  });
+
+  const statusError = computed(() => {
+    const s = snapshot();
+    return s.phase === "error" || s.error.length > 0;
+  });
+
+  const badgeText = computed(() => {
+    const phase = snapshot().phase;
+    if (phase === "running") return t("app.badge_ready");
+    if (phase === "starting" || phase === "stopped" || phase === "") {
+      return t("app.badge_starting");
+    }
+    return t("app.badge_error");
+  });
+
+  const peerStateText = (state: string, streaming: boolean) => {
+    if (streaming) return t("devices.state_streaming");
+    switch (state) {
+      case "handshaking":
+        return t("devices.state_handshaking");
+      case "degraded":
+        return t("devices.state_degraded");
+      case "reconnecting":
+        return t("devices.state_reconnecting");
+      case "failed":
+        return t("devices.state_failed");
+      case "idle":
+        return t("devices.state_idle");
+      default:
+        return state || t("devices.state_idle");
+    }
+  };
+
+  const peerName = (peer: { name: string; addr: string; isLoopback: boolean }) =>
+    peer.isLoopback ? t("devices.loopback_name") : peer.name || peer.addr;
+
+  const metrics = computed(() => {
+    const m = snapshot().metrics;
+    if (!m.hasStream) {
+      return [
+        { id: "rtt", label: t("metric.rtt"), value: "—" },
+        { id: "loss", label: t("metric.loss"), value: "—" },
+        { id: "buffer", label: t("metric.buffer"), value: "—" },
+        { id: "underruns", label: t("metric.underruns"), value: "—" },
+      ];
+    }
+    return [
+      {
+        id: "rtt",
+        label: t("metric.rtt"),
+        value: msFromUs(m.rttUs),
+      },
+      {
+        id: "loss",
+        label: t("metric.loss"),
+        value: percentFromX100(m.lossPctX100),
+      },
+      {
+        id: "buffer",
+        label: t("metric.buffer"),
+        value: msFromUs(m.bufferLevelUs),
+      },
+      {
+        id: "underruns",
+        label: t("metric.underruns"),
+        value: `${m.underruns}`,
+      },
+    ];
+  });
+
+  const metricDetail = computed(() => {
+    const s = snapshot();
+    const m = s.metrics;
+    if (!m.hasStream) return t("metric.empty");
+    const name = m.peerName || t("devices.loopback_name");
+    return `${t("metric.peer", { name })} · ${t("metric.meta", {
+      bitrate: kbpsFromBps(m.bitrateBps),
+      frame: `${m.frameMs}`,
+    })}`;
+  });
+
+  const incomingPeers = computed(() =>
+    snapshot()
+      .peers.filter((peer) => peer.streaming && !peer.sending && !peer.isLoopback),
+  );
+
+  const ribbonLabel = computed(() =>
+    snapshot().audioFlowing ? t("a11y.ribbon_live") : t("a11y.ribbon_idle"),
+  );
+
+  const errorBlock = (
+    <If when={snapshot().error.length > 0}>
+      <View class="rounded-(--radius-card) bg-card px-4 py-3 gap-1">
+        <Text class="text-danger font-semibold" style={type("footnote")}>
+          {t("errors.title")}
+        </Text>
+        <Text class="text-danger" style={type("callout")}>
+          {snapshot().error}
+        </Text>
+      </View>
+    </If>
+  );
+
+  const noticeBlock = (
+    <If when={snapshot().notice.length > 0}>
+      <Text class="text-muted-foreground" style={type("footnote")}>
+        {snapshot().notice}
+      </Text>
+    </If>
+  );
+
+  const statusRow = (
+    <View class="flex-row items-center gap-2">
+      <If
+        when={statusLive()}
+        else={
+          <If
+            when={statusError()}
+            else={<View class="size-2 rounded-full border border-muted-foreground" />}
+          >
+            <View class="size-2 rounded-full bg-danger" />
+          </If>
+        }
+      >
+        <View class="size-2 rounded-full bg-signal" />
+      </If>
+      <Text
+        class="font-semibold"
+        style={type("body")}
+        classList={{
+          "text-signal": statusLive(),
+          "text-danger": statusError() && !statusLive(),
+          "text-muted-foreground": !statusLive() && !statusError(),
+        }}
+      >
+        {statusText()}
+      </Text>
+    </View>
+  );
 
   const metricGrid = (
-    <View class="grid grid-cols-2 md:grid-cols-4 gap-px overflow-hidden rounded-(--radius-card) bg-border">
-      <Each of={metrics()}>
-        {(m) => (
-          <View class="bg-card gap-1 p-4">
-            <Text class="text-muted-foreground" style={type("footnote")}>
-              {m().label}
-            </Text>
-            <Text class="text-foreground tabular-nums font-semibold" style={type("title2")}>
-              {m().value}
-            </Text>
-          </View>
-        )}
-      </Each>
+    <View class="gap-2">
+      <View class="grid grid-cols-2 md:grid-cols-4 gap-px overflow-hidden rounded-(--radius-card) bg-border">
+        <Each of={metrics()} key={(m) => m.id}>
+          {(m) => (
+            <View class="bg-card gap-1 p-4">
+              <Text class="text-muted-foreground" style={type("footnote")}>
+                {m().label}
+              </Text>
+              <Text class="text-foreground tabular-nums font-semibold" style={type("title2")}>
+                {m().value}
+              </Text>
+            </View>
+          )}
+        </Each>
+      </View>
+      <Text class="text-muted-foreground" style={type("footnote")}>
+        {metricDetail()}
+      </Text>
     </View>
   );
 
@@ -85,63 +264,240 @@ function App() {
           {t("devices.title")}
         </Text>
         <Text class="text-muted-foreground tabular-nums" style={type("callout")}>
-          {t("devices.count", { count: 2 })}
+          {t("devices.count", { count: snapshot().peers.length })}
         </Text>
       </View>
-      <View class="overflow-hidden rounded-(--radius-card) bg-card">
-        <Each of={devices()}>
-          {(d) => (
-            <View class="flex-row items-center gap-3 border-b border-border px-4 py-3 last:border-b-0 md:py-2">
-              <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-foreground font-semibold" style={type("body")}>
-                  {d().name}
-                </Text>
-                <Text class="text-muted-foreground" style={type("footnote")}>
-                  {d().detail}
-                </Text>
+      <If
+        when={snapshot().peers.length > 0}
+        else={
+          <View class="rounded-(--radius-card) bg-card px-4 py-3 gap-0.5">
+            <Text class="text-foreground font-semibold" style={type("body")}>
+              {t("devices.none_title")}
+            </Text>
+            <Text class="text-muted-foreground" style={type("footnote")}>
+              {t("devices.none_body")}
+            </Text>
+          </View>
+        }
+      >
+        <View class="overflow-hidden rounded-(--radius-card) bg-card">
+          <Each of={snapshot().peers} key={(peer) => peer.idHex}>
+            {(peer) => (
+              <View class="flex-row items-center gap-3 border-b border-border px-4 py-3 last:border-b-0 md:py-2">
+                <View class="flex-1 min-w-0 gap-0.5">
+                  <View class="flex-row items-center gap-2">
+                    <Text class="text-foreground font-semibold" style={type("body")}>
+                      {peerName(peer())}
+                    </Text>
+                    <If when={peer().isLoopback}>
+                      <Text class="text-muted-foreground" style={type("footnote")}>
+                        {peer().addr}
+                      </Text>
+                    </If>
+                  </View>
+                  <Text class="text-muted-foreground" style={type("footnote")}>
+                    {`${peer().idShort} · ${peer().addr}${peer().streaming ? ` · ${kbpsFromBps(peer().bitrateBps)}` : ""}`}
+                  </Text>
+                </View>
+                <View class="flex-row items-center gap-2">
+                  <View
+                    class="size-2 rounded-full"
+                    classList={{
+                      "bg-signal": peer().streaming,
+                      "bg-danger": peer().state === "failed",
+                      "bg-muted-foreground":
+                        !peer().streaming && peer().state !== "failed",
+                    }}
+                  />
+                  <Text
+                    style={type("footnote")}
+                    classList={{
+                      "text-signal": peer().streaming,
+                      "text-danger": peer().state === "failed",
+                      "text-warn": peer().state === "degraded" || peer().state === "reconnecting",
+                      "text-muted-foreground":
+                        !peer().streaming &&
+                        peer().state !== "failed" &&
+                        peer().state !== "degraded" &&
+                        peer().state !== "reconnecting",
+                    }}
+                  >
+                    {peerStateText(peer().state, peer().streaming)}
+                  </Text>
+                  <If when={!peer().isLoopback}>
+                    <Button
+                      onPress={() => {
+                        Core.disconnect(peer().idHex);
+                        snapshot.set(Core.snapshot());
+                      }}
+                      class={`${rowButton} rounded-[8px]`}
+                    >
+                      <Text class="text-foreground" style={type("footnote")}>
+                        {t("devices.disconnect")}
+                      </Text>
+                    </Button>
+                  </If>
+                </View>
               </View>
-              <View class="flex-row items-center gap-2">
-                <View
-                  class="size-2 rounded-full"
-                  classList={{
-                    "bg-signal": d().online && broadcasting(),
-                    "bg-muted-foreground": !(d().online && broadcasting()),
+            )}
+          </Each>
+        </View>
+      </If>
+    </View>
+  );
+
+  const discoveredList = (
+    <View class="gap-2">
+      <Text class="text-foreground font-semibold" style={type("title3")}>
+        {t("discovered.title")}
+      </Text>
+      <If
+        when={snapshot().discovered.length > 0}
+        else={
+          <View class="rounded-(--radius-card) bg-card px-4 py-3">
+            <Text class="text-muted-foreground" style={type("footnote")}>
+              {t("discovered.none")}
+            </Text>
+          </View>
+        }
+      >
+        <View class="overflow-hidden rounded-(--radius-card) bg-card">
+          <Each of={snapshot().discovered} key={(host) => `${host.idShort}|${host.addr}`}>
+            {(host) => (
+              <View class="flex-row items-center gap-3 border-b border-border px-4 py-3 last:border-b-0 md:py-2">
+                <View class="flex-1 min-w-0 gap-0.5">
+                  <Text class="text-foreground font-semibold" style={type("body")}>
+                    {host().name}
+                  </Text>
+                  <Text class="text-muted-foreground" style={type("footnote")}>
+                    {`${host().addr} · ${host().platform}`}
+                  </Text>
+                </View>
+                <Button
+                  onPress={() => {
+                    if (!host().connected && host().compatible) {
+                      Core.connect(host().addr);
+                      snapshot.set(Core.snapshot());
+                    }
                   }}
-                />
-                <Text
-                  style={type("footnote")}
-                  classList={{
-                    "text-signal": d().online && broadcasting(),
-                    "text-muted-foreground": !(d().online && broadcasting()),
-                  }}
+                  disabled={host().connected || !host().compatible}
+                  class={`${rowButton} rounded-[8px]`}
                 >
-                  {d().online
-                    ? broadcasting()
-                      ? t("devices.listening")
-                      : t("devices.paused")
-                    : t("devices.offline")}
-                </Text>
+                  <Text
+                    classList={{
+                      "text-foreground": !host().connected && host().compatible,
+                      "text-muted-foreground": host().connected || !host().compatible,
+                    }}
+                    style={type("footnote")}
+                  >
+                    {host().connected
+                      ? t("discovered.connected")
+                      : host().compatible
+                        ? t("discovered.connect")
+                        : t("discovered.incompatible")}
+                  </Text>
+                </Button>
               </View>
-            </View>
-          )}
-        </Each>
+            )}
+          </Each>
+        </View>
+      </If>
+    </View>
+  );
+
+  const loopbackRunning = computed(() => {
+    const phase = snapshot().loopback.phase;
+    return snapshot().loopback.active || phase === "running";
+  });
+
+  const loopbackBusy = computed(() => {
+    const phase = snapshot().loopback.phase;
+    return phase === "starting" || phase === "stopping";
+  });
+
+  const loopbackText = computed(() => {
+    const s = snapshot();
+    switch (s.loopback.phase) {
+      case "starting":
+        return t("loopback.starting");
+      case "stopping":
+        return t("loopback.stopping");
+      case "error":
+        return t("loopback.error", { error: s.loopback.error });
+      case "running":
+        return t("loopback.active", {
+          seconds: formatSeconds(s.loopback.elapsedMs),
+          frames: formatFrames(s.capture.frames),
+          played: formatFrames(s.loopback.playedFrames),
+        });
+      default:
+        if (s.loopback.lastStopMs > 0) {
+          return t("loopback.stopped", { ms: `${s.loopback.lastStopMs}` });
+        }
+        return t("loopback.off");
+    }
+  });
+
+  const loopbackSection = (
+    <View class="gap-2">
+      <Text class="text-foreground font-semibold" style={type("title3")}>
+        {t("loopback.title")}
+      </Text>
+      <View class="rounded-(--radius-card) bg-card px-4 py-3 gap-3">
+        <Text class="text-muted-foreground" style={type("footnote")}>
+          {t("loopback.body")}
+        </Text>
+        <View class="flex-row items-center gap-2">
+          <View
+            class="size-2 rounded-full"
+            classList={{
+              "bg-signal": loopbackRunning() && snapshot().audioFlowing,
+              "bg-danger": snapshot().loopback.phase === "error",
+              "bg-muted-foreground":
+                snapshot().loopback.phase !== "error" &&
+                !(loopbackRunning() && snapshot().audioFlowing),
+            }}
+          />
+          <Text
+            class="flex-1 min-w-0"
+            style={type("footnote")}
+            classList={{
+              "text-signal": loopbackRunning() && snapshot().audioFlowing,
+              "text-danger": snapshot().loopback.phase === "error",
+              "text-muted-foreground":
+                snapshot().loopback.phase !== "error" &&
+                !(loopbackRunning() && snapshot().audioFlowing),
+            }}
+          >
+            {loopbackText()}
+          </Text>
+          <Button
+            onPress={toggleLoopback}
+            disabled={loopbackBusy() || snapshot().phase !== "running"}
+            class={`h-11 md:h-8 flex-row px-4 ${buttonSecondary}`}
+          >
+            <Text class="text-secondary-foreground font-semibold" style={type("callout")}>
+              {loopbackRunning() ? t("loopback.stop") : t("loopback.start")}
+            </Text>
+          </Button>
+        </View>
       </View>
     </View>
   );
 
-  const prototypeNote = (
+  const footerNotes = (
     <View class="gap-1">
       <Text class="text-muted-foreground" style={type("footnote")}>
         {t("footer.protocol", { summary: protocolSummary })}
       </Text>
       <Text class="text-muted-foreground" style={type("footnote")}>
-        {t("footer.demo")}
+        {t("footer.realtime")}
       </Text>
     </View>
   );
 
   const broadcastBody = (
-    <View class="gap-6">
+    <View class="gap-5">
       <If when={wide()}>
         <View class="flex-row items-start gap-4">
           <View class="flex-1 min-w-0 gap-1">
@@ -149,15 +505,16 @@ function App() {
               {t("source.system")}
             </Text>
             <Text class="text-muted-foreground" style={type("body")}>
-              {t("node.local")} · {t("source.meta")}
+              {`${snapshot().nodeName || t("node.starting")} · ${snapshot().codecSummary}`}
             </Text>
           </View>
           <Button
             onPress={toggleBroadcast}
+            disabled={snapshot().phase === "error"}
             class={`h-8 flex-row px-4 ${buttonPrimary}`}
           >
             <Text class="text-primary-foreground font-semibold" style={type("callout")}>
-              {broadcasting() ? t("action.pause") : t("action.start")}
+              {snapshot().broadcasting ? t("action.pause") : t("action.start")}
             </Text>
           </Button>
         </View>
@@ -165,129 +522,131 @@ function App() {
 
       <View class="gap-2">
         <SignalRibbon
-          live={broadcasting()}
+          live={snapshot().audioFlowing}
+          level={audioLevel()}
           height={wide() ? 128 : 104}
-          label={t("a11y.ribbon")}
+          label={ribbonLabel()}
         />
-        <View class="flex-row items-center gap-2">
-          <If
-            when={broadcasting()}
-            else={<View class="size-2 rounded-full bg-muted-foreground" />}
-          >
-            <View class="size-2 rounded-full bg-signal" />
-          </If>
-          <Text
-            class="font-semibold"
-            style={type("body")}
-            classList={{
-              "text-signal": broadcasting(),
-              "text-muted-foreground": !broadcasting(),
-            }}
-          >
-            {broadcasting() ? t("status.live", { count: 2 }) : t("status.paused")}
-          </Text>
-        </View>
+        {statusRow}
       </View>
+
+      {errorBlock}
+      {noticeBlock}
 
       <If when={!wide()}>
         <Button
           onPress={toggleBroadcast}
+          disabled={snapshot().phase === "error"}
           class={`h-12 w-full flex-row ${buttonPrimary}`}
         >
           <Text class="text-primary-foreground font-semibold" style={type("headline")}>
-            {broadcasting() ? t("action.pause") : t("action.start")}
+            {snapshot().broadcasting ? t("action.pause") : t("action.start")}
           </Text>
         </Button>
       </If>
 
       {metricGrid}
       {deviceList}
-      {prototypeNote}
+      {loopbackSection}
+      {discoveredList}
+      {footerNotes}
     </View>
   );
 
   const receiveBody = (
-    <View class="gap-6">
+    <View class="gap-5">
       <If when={wide()}>
         <View class="gap-1">
           <Text class="text-foreground" style={type("largeTitle")}>
             {t("nav.receive")}
           </Text>
           <Text class="text-muted-foreground" style={type("body")}>
-            {t("status.waiting")}
+            {snapshot().receiving
+              ? t("receive.playing")
+              : t("status.waiting_host")}
           </Text>
         </View>
       </If>
 
       <View class="gap-2">
         <SignalRibbon
-          live={receiving()}
+          live={snapshot().receiving}
+          level={audioLevel()}
           height={wide() ? 112 : 104}
-          label={t("a11y.ribbon")}
+          label={ribbonLabel()}
         />
         <View class="flex-row items-center gap-2">
-          <If
-            when={receiving()}
-            else={<View class="size-2 rounded-full bg-muted-foreground" />}
-          >
-            <View class="size-2 rounded-full bg-signal" />
-          </If>
+          <View
+            class="size-2 rounded-full"
+            classList={{
+              "bg-signal": snapshot().receiving,
+              "bg-muted-foreground": !snapshot().receiving,
+            }}
+          />
           <Text
             class="font-semibold"
             style={type("body")}
             classList={{
-              "text-signal": receiving(),
-              "text-muted-foreground": !receiving(),
+              "text-signal": snapshot().receiving,
+              "text-muted-foreground": !snapshot().receiving,
             }}
           >
-            {receiving()
-              ? t("status.receiving", { name: t("node.local") })
-              : t("status.waiting")}
+            {snapshot().receiving ? t("receive.playing") : t("status.waiting_host")}
           </Text>
         </View>
       </View>
 
-      <Button
-        onPress={toggleReceive}
-        class={`h-12 w-full flex-row ${buttonSecondary}`}
-      >
-        <Text class="text-secondary-foreground font-semibold" style={type("headline")}>
-          {receiving() ? t("action.stopReceive") : t("action.receive")}
-        </Text>
-      </Button>
+      {errorBlock}
+      {noticeBlock}
 
-      <View class="overflow-hidden rounded-(--radius-card) bg-card px-4 py-4 gap-1">
+      <View class="rounded-(--radius-card) bg-card px-4 py-4 gap-2">
         <If
-          when={receiving()}
+          when={incomingPeers().length > 0}
           else={
             <View class="gap-1">
               <Text class="text-foreground font-semibold" style={type("headline")}>
-                {t("receive.emptyTitle")}
+                {t("receive.empty_title")}
               </Text>
               <Text class="text-muted-foreground" style={type("footnote")}>
-                {t("receive.emptyBody")}
+                {t("receive.empty_body")}
               </Text>
             </View>
           }
         >
-          <View class="flex-row items-center gap-3">
-            <View class="size-2 rounded-full bg-signal" />
-            <View class="flex-1 min-w-0 gap-0.5">
-              <Text class="text-foreground font-semibold" style={type("body")}>
-                {t("node.local")}
-              </Text>
-              <Text class="text-muted-foreground" style={type("footnote")}>
-                192.168.3.10 · ALP/2 v2.1 · 48 kHz
-              </Text>
-            </View>
-            <Text class="text-signal font-semibold" style={type("footnote")}>
-              {t("devices.listening")}
-            </Text>
-          </View>
+          <Each of={incomingPeers()} key={(peer) => peer.idHex}>
+            {(peer) => (
+              <View class="flex-row items-center gap-3">
+                <View class="size-2 rounded-full bg-signal" />
+                <View class="flex-1 min-w-0 gap-0.5">
+                  <Text class="text-foreground font-semibold" style={type("body")}>
+                    {peer().name || peer().addr}
+                  </Text>
+                  <Text class="text-muted-foreground" style={type("footnote")}>
+                    {`${peer().addr} · ${peerStateText(peer().state, peer().streaming)} · ${kbpsFromBps(peer().bitrateBps)}`}
+                  </Text>
+                </View>
+                <Text class="text-signal font-semibold" style={type("footnote")}>
+                  {`${peer().bufferLevelUs > 0 ? msFromUs(peer().bufferLevelUs) : "—"}`}
+                </Text>
+              </View>
+            )}
+          </Each>
         </If>
+        <View class="gap-0.5">
+          <Text class="text-muted-foreground" style={type("footnote")}>
+            {snapshot().playoutDevice
+              ? t("receive.output", { device: snapshot().playoutDevice })
+              : t("receive.auto_note")}
+          </Text>
+          <If when={snapshot().playout.frames > 0}>
+            <Text class="text-muted-foreground" style={type("footnote")}>
+              {t("receive.frames", { frames: formatFrames(snapshot().playout.frames) })}
+            </Text>
+          </If>
+        </View>
       </View>
 
-      {prototypeNote}
+      {footerNotes}
     </View>
   );
 
@@ -317,13 +676,15 @@ function App() {
                         </Text>
                         <Text class="text-muted-foreground" style={type("callout")}>
                           {view() === "broadcast"
-                            ? `${t("node.local")} · ${t("source.meta")}`
-                            : t("status.waiting")}
+                            ? `${snapshot().nodeName || t("node.starting")} · ${snapshot().codecSummary}`
+                            : snapshot().receiving
+                              ? t("receive.playing")
+                              : t("status.waiting_host")}
                         </Text>
                       </View>
                       <View class="mt-2 rounded-full bg-muted px-2 py-1">
                         <Text class="text-muted-foreground" style={type("caption")}>
-                          {t("app.prototype")}
+                          {badgeText()}
                         </Text>
                       </View>
                     </View>
@@ -386,20 +747,27 @@ function App() {
                   {view() === "broadcast" ? t("nav.broadcast") : t("nav.receive")}
                 </Text>
                 <View class="flex-1" />
-                <View class="rounded-full bg-muted px-2 py-0.5">
-                  <Text class="text-muted-foreground" style={type("caption")}>
-                    {t("app.prototype")}
-                  </Text>
-                </View>
+                <Text class="text-muted-foreground tabular-nums" style={type("caption")}>
+                  {snapshot().nodeIdShort ? `ID ${snapshot().nodeIdShort}` : badgeText()}
+                </Text>
               </View>
             </TitleBar>
             <View class="flex-1 flex-row">
               <View class="w-[236px] gap-1 border-r border-border bg-background px-3 py-4">
-                <Text class="px-3 pb-1 text-muted-foreground" style={type("caption")}>
+                <Text class="px-3 text-muted-foreground" style={type("caption")}>
                   {t("node.local")}
                 </Text>
-                <Text class="px-3 pb-3 text-muted-foreground" style={type("footnote")}>
-                  {t("node.localMeta")}
+                <Text
+                  class="px-3 text-foreground font-semibold"
+                  style={type("body")}
+                >
+                  {snapshot().nodeName || t("node.starting")}
+                </Text>
+                <Text class="px-3 text-muted-foreground" style={type("footnote")}>
+                  {snapshot().lanAddr || snapshot().listenAddr || "—"}
+                </Text>
+                <Text class="px-3 pb-3 text-muted-foreground font-mono" style={type("footnote")}>
+                  {snapshot().nodeIdShort ? `ID ${snapshot().nodeIdShort}` : badgeText()}
                 </Text>
                 <Button
                   onPress={() => view.set("broadcast")}

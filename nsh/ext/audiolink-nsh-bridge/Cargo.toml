@@ -8,6 +8,24 @@ publish = false
 
 [dependencies]
 nsh-core = "0.10.0"
-# Reuses the real AudioLink wire-contract crate (zero default dependencies).
-# This is the first proof that an existing core crate links into an NSH nshm.
+
+# Real AudioLink core: protocol/types, audio I/O (WASAPI on Windows), QUIC
+# transport, LAN discovery and the engine orchestrator. Path dependencies into
+# the product workspace; the product workspace itself is not modified.
 audiolink-types = { path = "../../../core/crates/audiolink-types" }
+audiolink-proto = { path = "../../../core/crates/audiolink-proto" }
+audiolink-audio = { path = "../../../core/crates/audiolink-audio" }
+audiolink-net = { path = "../../../core/crates/audiolink-net" }
+audiolink-discovery = { path = "../../../core/crates/audiolink-discovery" }
+audiolink-identity = { path = "../../../core/crates/audiolink-identity" }
+audiolink-engine = { path = "../../../core/crates/audiolink-engine" }
+
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Pin rcgen to the product workspace's locked 0.14.10. Newer 0.14.x (0.14.12
+# was resolved on the first independent build) generate a P-384 key by default,
+# while audiolink-identity requires P-256. This keeps the NSH build compatible
+# with existing product identities without changing the root workspace.
+rcgen = "=0.14.10"

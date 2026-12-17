@@ -1,6 +1,21 @@
 import { expect, open, test } from "nsh/test";
+import { Core } from "audiolink-nsh-bridge";
 
-test("desktop console shows the broadcast state and pauses", async () => {
+type Snapshot = ReturnType<typeof Core.snapshot>;
+
+async function waitSnapshot(
+  check: (snapshot: Snapshot) => boolean,
+  timeoutMs = 8000,
+) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (check(Core.snapshot())) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`timed out waiting for the core snapshot: ${JSON.stringify(Core.snapshot())}`);
+}
+
+test("desktop console renders the real core state and toggles broadcast", async () => {
   const app = await open("./App.tsx", {
     platform: "windows",
     width: 1100,
@@ -8,27 +23,50 @@ test("desktop console shows the broadcast state and pauses", async () => {
     locale: "zh-CN",
   });
 
+  await waitSnapshot((snapshot) => snapshot.phase === "running");
+  const snapshot = Core.snapshot();
+  expect(snapshot.nodeIdShort.length).toBeGreaterThan(0);
+  // The sidebar shows the fingerprint reported by the real engine.
+  await app.waitFor(`text:ID ${snapshot.nodeIdShort}`);
   expect(app.texts()).toContain("系统声音");
-  expect(app.texts()).toContain("正在广播给 2 台设备");
-  expect(app.texts()).toContain("暂停广播");
+  expect(app.texts()).toContain("尚未连接设备");
+  expect(app.texts()).toContain("尚无活动流");
 
-  await app.press("text:暂停广播");
-  expect(app.texts()).toContain("已暂停 · 连接保持");
+  // Start from a known paused state (service state is shared across cases).
+  if (Core.snapshot().broadcasting) {
+    await app.press("text:暂停广播");
+    await waitSnapshot((next) => !next.broadcasting);
+  }
   expect(app.texts()).toContain("开始广播");
 
   await app.press("text:开始广播");
-  expect(app.texts()).toContain("正在广播给 2 台设备");
+  await waitSnapshot((next) => next.broadcasting);
+  expect(Core.snapshot().broadcastTargets).toBe(0);
+  await app.waitFor("text:暂停广播");
+  expect(app.texts()).toContain("已开启广播 · 等待对端");
+
+  await app.press("text:暂停广播");
+  await waitSnapshot((next) => !next.broadcasting);
+  await app.waitFor("text:开始广播");
+  expect(app.texts()).toContain("未在广播");
 });
 
-test("compact phone layout switches between broadcast and receive", async () => {
+test("compact phone layout switches between broadcast and receive with honest empties", async () => {
   const app = await open("./App.tsx", {
     platform: "android",
     locale: "zh-CN",
   });
 
-  expect(app.texts()).toContain("客厅音箱");
+  await waitSnapshot((snapshot) => snapshot.phase === "running");
+  expect(app.texts()).toContain("广播");
+  expect(app.texts()).toContain("尚未连接设备");
+
   await app.press("text:接收");
-  expect(app.texts()).toContain("等待局域网主机推流");
-  await app.press("text:模拟接收客厅电脑");
-  expect(app.texts()).toContain("正在接收 客厅电脑");
+  await app.waitFor("text:未在接收");
+  expect(app.texts()).toContain("等待主机开始广播");
+  expect(app.texts()).toContain("未在接收");
+
+  await app.press("text:广播");
+  await app.waitFor("text:本机回环验证");
+  expect(app.texts()).toContain("尚未连接设备");
 });
