@@ -114,9 +114,9 @@ fun SettingsScreen(
  * 「低延迟模式」开关。
  *
  * ## 为什么状态用 `remember` 初值而不进 [PlaybackUiState]
- * 这个档位**不是运行期状态**，它是下次启动引擎才消费的一份偏好（契约）。把它塞进每 500 ms
- * 推一次的播放状态流，会让 UI 误以为"改了立刻生效" —— 那正是文案要澄清的误解。
- * 这里读一次、改一次都是同步的本地读写，不需要协程。
+ * 这个档位是偏好（盘上是唯一真相，运行期切换由 [AudioLinkService.setLowLatency]
+ * 热重启引擎应用）。把它塞进每 500 ms 推一次的播放状态流，只会制造第二份需要同步的
+ * UI 真相。这里读一次、改一次都是同步的本地读写，不需要协程。
  *
  * ## 为什么不用 `rememberSaveable`
  * 唯一真相在 SharedPreferences（[LowLatencyPreference]），`remember` 只是一个渲染缓存。
@@ -150,8 +150,9 @@ private fun LowLatencyDeck(modifier: Modifier = Modifier) {
                     value = enabled,
                     role = Role.Switch,
                     onValueChange = { next ->
-                        // 顺序要紧：先落盘 + 更新服务里的会话镜像与水位的下一次默认值，
-                        // 再改本地 UI 状态。反过来的话（先改本地）若写盘失败，开关会停在盘上没有的位置。
+                        // 顺序要紧：先落盘 + 更新服务里的会话镜像/水位默认值，并触发
+                        // 运行中引擎的热重启，再改本地 UI 状态。反过来的话（先改本地）
+                        // 若写盘失败，开关会停在盘上没有的位置。
                         AudioLinkService.setLowLatency(context, next)
                         enabled = next
                     },

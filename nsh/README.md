@@ -113,8 +113,13 @@ installed product, while keeping the independent app id/display name
   `.zip`, `.iss` and update archive. The NSH installer is unsigned (no code
   signing certificate on the build machine).
 - **Settings screen** (`设置`): tray behaviour, launch at login, low latency
-  (next engine start), language (`Follow system` / `简体中文` / `English`),
-  NSH data directories/identity, log actions, software update.
+  (hot-applied: switching persists `core/settings.json`, logs
+  `low latency set to <bool> (requesting engine hot-apply)` and restarts a
+  running engine with the new codec while leaving the UI/app running; current
+  connections/streams are briefly interrupted and the loopback test peer is
+  stopped, not auto-restarted), language (`Follow system` / `简体中文` / `English`),
+  NSH data directories/identity, log actions, software update. See
+  `docs/85-low-latency-hot-apply.md`.
 
 New optional environment variables (evidence/isolated runs):
 
@@ -149,7 +154,10 @@ host channel (`nsh/src/host.ts` ↔ `android/app/src/main/kotlin/com/gotkicry/au
   preference, update state and host notice.
 - `audiolink.v1.command` — `service.start/stop`, `sender.connect/startSend/stopSend`,
   `capture.select` (off/microphone/systemLoopback), peer disconnect/mute/gain,
-  `settings.setLowLatency`, `update.check/download/install`, `discovery.refresh`,
+  `settings.setLowLatency` (persists `LowLatencyPreference` and, when the
+  engine is active, restarts the engine on the service main thread so the new
+  Opus frame length applies immediately without stopping the foreground
+  service/activity), `update.check/download/install`, `discovery.refresh`,
   `shell.useLegacy`.
 - Envelopes always carry `api: 1`; errors/timeouts/version mismatch surface as
   explicit UI error states (`nsh/src/host.ts`, `AndroidApp.tsx`).

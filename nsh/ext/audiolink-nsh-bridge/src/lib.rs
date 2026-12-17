@@ -122,15 +122,17 @@ impl Core {
         settings::settings_snapshot()
     }
 
-    /// Persists the low-latency preference for the next engine start.
+    /// Persists the low-latency preference and asks a running service to
+    /// hot-apply it (engine restart when needed); never blocks the UI thread.
     pub fn set_low_latency(enabled: bool) -> SettingsSnapshot {
         let core_dir = paths::core_data_dir();
         match settings::set_low_latency(&core_dir, enabled) {
             Ok(()) => {
                 rollog::info(
                     "settings",
-                    &format!("low latency set to {enabled} (next engine start)"),
+                    &format!("low latency set to {enabled} (requesting engine hot-apply)"),
                 );
+                service::request_low_latency(enabled);
             }
             Err(error) => rollog::error("settings", &format!("set low latency failed: {error}")),
         }

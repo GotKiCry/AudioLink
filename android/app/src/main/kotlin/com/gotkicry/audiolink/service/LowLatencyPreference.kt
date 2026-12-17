@@ -15,9 +15,10 @@ import android.content.Context
  * 两个不相干的概念 —— 将来扒白名单时会顺手带走档位。**两者共用 [PREFS_NAME] 一个文件**，
  * 因为都属于「服务层的设备级偏好」；分文件反而制造两份需要同步清理的存储。
  *
- * ## 生效时机（契约，与 desktop 端已拍定的做法对齐）
- * **只读一次、下次启动引擎生效**。切换开关时**不**重启引擎/前台服务 —— 重启会打断正在跑的
- * 播放与采集（用户的音频会断一下），为了「立即生效」付这个代价不值得。UI 文案必须写明这一点。
+ * ## 生效时机（2026-12-17 起：热切换）
+ * 切换开关时自动重启内核引擎（`stopEngine(); startEngine()`）让新帧长立即生效；
+ * 只重建引擎，不停止前台服务/Activity。当前连接与音频流会短暂中断，重启后需重新连接。
+ * 引擎未运行时只落盘 + 更新会话镜像，下次启动自然生效。UI 文案不再写"下次启动引擎生效"。
  */
 object LowLatencyPreference {
 
@@ -54,8 +55,8 @@ object LowLatencyPreference {
      *
      * 用 `apply()`（异步落盘）而不是 `commit()`：写发生在主线程上用户点开关的那一刻，
      * `commit()` 的同步磁盘 IO 会卡首帧；而这里**没有「写完立刻要读到」的需求** ——
-     * 值真正被消费是在下一次引擎启动（本次会话内的即时效果由 AudioLinkService 的
-     * `applyLowLatencyDefault` 直接改内存里的水位默认值覆盖）。
+     * 值真正被消费是在下一次 `engineStart`（热重启时读会话内镜像，镜像在
+     * `AudioLinkService.setLowLatency` 已同步更新）。
      */
     fun setEnabled(context: Context, enabled: Boolean) {
         runCatching {

@@ -12,6 +12,10 @@ app.badge_starting:
   en: Starting core…
   zh-CN: 内核启动中…
 
+app.badge_restarting:
+  en: Restarting engine…
+  zh-CN: 正在重启引擎…
+
 app.badge_error:
   en: Core unavailable
   zh-CN: 内核不可用
@@ -683,8 +687,12 @@ m.bridge_protocol_value:
   zh-CN: "v%{api} · 外壳 %{shell}"
 
 m.low_latency_setting:
-  en: Low latency mode (next engine start)
-  zh-CN: 低延迟模式（下次启动引擎生效）
+  en: Low latency mode
+  zh-CN: 低延迟模式
+
+m.low_latency_setting_hint:
+  en: Switching restarts the audio engine immediately; current connections and audio streams are briefly interrupted.
+  zh-CN: 切换后自动重启音频引擎立即生效，当前发送/接收会短暂中断。
 
 m.low_latency_setting_on:
   en: "On"
@@ -861,12 +869,12 @@ settings.autostart_error:
   zh-CN: "启动项设置失败：%{error}"
 
 settings.low_latency_title:
-  en: "Low latency mode (next engine start)"
-  zh-CN: "低延迟模式（下次启动引擎生效）"
+  en: "Low latency mode"
+  zh-CN: "低延迟模式"
 
 settings.low_latency_body:
-  en: "Uses 10 ms Opus frames (100 packets/s) on the sending side. Applies the next time the engine starts; current sessions are unchanged."
-  zh-CN: "发送方向使用 10 ms Opus 帧（100 包/秒）；下次启动引擎生效，当前会话不变。"
+  en: "Uses 10 ms Opus frames (100 packets/s) on the sending side. Switching restarts the audio engine so the new frame length applies immediately; current connections and audio streams are briefly interrupted and need to reconnect afterwards."
+  zh-CN: "发送方向使用 10 ms Opus 帧（100 包/秒）。切换后会自动重启音频引擎立即生效；当前连接与音频流会短暂中断，重启后需重新连接。"
 
 settings.low_latency_source_nsh:
   en: "Saved in NSH settings"
@@ -875,6 +883,14 @@ settings.low_latency_source_nsh:
 settings.low_latency_source_default:
   en: "Default (standard 20 ms frames)"
   zh-CN: "默认值（标准 20 ms 帧）"
+
+settings.low_latency_restarting:
+  en: "Restarting the audio engine to apply the change…"
+  zh-CN: "正在重启音频引擎以应用设置…"
+
+settings.low_latency_restart_error:
+  en: "Engine restart failed: %{error}"
+  zh-CN: "重启音频引擎失败：%{error}"
 
 settings.language_title:
   en: "Language"

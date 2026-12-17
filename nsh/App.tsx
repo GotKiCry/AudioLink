@@ -252,6 +252,7 @@ function App() {
 
   const statusText = computed(() => {
     const s = snapshot();
+    if (s.phase === "restarting") return t("app.badge_restarting");
     if (s.phase === "starting" || s.phase === "stopped" || s.phase === "") {
       return t("app.badge_starting");
     }
@@ -287,6 +288,7 @@ function App() {
   const badgeText = computed(() => {
     const phase = snapshot().phase;
     if (phase === "running") return t("app.badge_ready");
+    if (phase === "restarting") return t("app.badge_restarting");
     if (phase === "starting" || phase === "stopped" || phase === "") {
       return t("app.badge_starting");
     }
@@ -296,6 +298,7 @@ function App() {
   // Tray: derived scalars keep Tray.set from re-running on every 250 ms poll.
   const trayStatus = computed(() => {
     const s = snapshot();
+    if (s.phase === "restarting") return t("app.badge_restarting");
     if (s.phase === "error") return t("app.badge_error");
     if (s.phase !== "running") return t("app.badge_starting");
     if (s.loopback.active) return t("tray.status_loopback");
@@ -387,7 +390,9 @@ function App() {
   };
 
   const toggleLowLatency = () => {
-    settingsInfo.set(Core.setLowLatency(!settingsInfo().lowLatency));
+    const next = !settingsInfo().lowLatency;
+    settingsInfo.set(Core.setLowLatency(next));
+    snapshot.set(Core.snapshot());
   };
 
   const openLogFolder = () => {
@@ -891,7 +896,9 @@ function App() {
           </View>
           <Button
             onPress={toggleBroadcast}
-            disabled={snapshot().phase === "error"}
+            disabled={
+              snapshot().phase === "error" || snapshot().phase === "restarting"
+            }
             class={`h-8 flex-row px-4 ${buttonPrimary}`}
           >
             <Text class="text-primary-foreground font-semibold" style={type("callout")}>
@@ -917,7 +924,9 @@ function App() {
       <If when={!wide()}>
         <Button
           onPress={toggleBroadcast}
-          disabled={snapshot().phase === "error"}
+          disabled={
+            snapshot().phase === "error" || snapshot().phase === "restarting"
+          }
           class={`h-12 w-full flex-row ${buttonPrimary}`}
         >
           <Text class="text-primary-foreground font-semibold" style={type("headline")}>
@@ -1057,6 +1066,16 @@ function App() {
     return t("settings.low_latency_source_default");
   });
 
+  const lowLatencyStatusText = computed(() => {
+    const s = snapshot();
+    if (s.phase === "restarting") return t("settings.low_latency_restarting");
+    if (s.phase === "error" && s.error.length > 0) {
+      return t("settings.low_latency_restart_error", { error: s.error });
+    }
+    if (s.phase === "running" && s.notice.length > 0) return s.notice;
+    return "";
+  });
+
   const updateStatusText = computed(() => {
     switch (updatePhase()) {
       case "checking":
@@ -1166,8 +1185,12 @@ function App() {
           <View class="h-px bg-border" />
           <Button
             onPress={toggleLowLatency}
+            disabled={snapshot().phase === "restarting"}
             role="switch"
-            accessibilityState={{ checked: settingsInfo().lowLatency }}
+            accessibilityState={{
+              checked: settingsInfo().lowLatency,
+              disabled: snapshot().phase === "restarting",
+            }}
             accessibilityLabel={t("settings.low_latency_title")}
             class={`${settingRow} w-full`}
           >
@@ -1181,6 +1204,17 @@ function App() {
               <Text class="text-muted-foreground" style={type("footnote")}>
                 {lowLatencySourceText()}
               </Text>
+              <If when={lowLatencyStatusText().length > 0}>
+                <Text
+                  style={type("footnote")}
+                  classList={{
+                    "text-danger": snapshot().phase === "error",
+                    "text-muted-foreground": snapshot().phase !== "error",
+                  }}
+                >
+                  {lowLatencyStatusText()}
+                </Text>
+              </If>
             </View>
             <View class="rounded-full bg-muted px-3 py-1">
               <Text

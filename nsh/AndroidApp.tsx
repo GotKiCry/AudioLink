@@ -1029,6 +1029,9 @@ function App() {
         <Text class="text-foreground font-semibold" style={type("body")}>
           {t("m.low_latency_setting")}
         </Text>
+        <Text class="text-muted-foreground" style={type("footnote")}>
+          {t("m.low_latency_setting_hint")}
+        </Text>
         <Button
           onPress={() => {
             void runCommand(Commands.settingsSetLowLatency, {

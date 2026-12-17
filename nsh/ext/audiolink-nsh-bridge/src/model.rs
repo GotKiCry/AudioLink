@@ -163,7 +163,7 @@ pub struct LoopbackSnapshot {
 /// Complete core snapshot rendered by the Windows NSH shell.
 #[derive(Debug, Clone, Default, PartialEq, JsObject, Serialize)]
 pub struct CoreSnapshot {
-    /// Lifecycle phase: `stopped` / `starting` / `running` / `error`.
+    /// Lifecycle phase: `stopped` / `starting` / `restarting` / `running` / `error`.
     pub phase: String,
     /// Local node display name.
     pub node_name: String,
@@ -237,7 +237,7 @@ pub struct SettingsSnapshot {
     pub core_log_file: String,
     /// Absolute path of the NSH runner log, empty when not configured.
     pub nsh_log_file: String,
-    /// Effective low-latency setting for the next engine start.
+    /// Persisted low-latency setting (hot-applied by restarting a running engine).
     pub low_latency: bool,
     /// Where `low_latency` came from: `nsh-settings` or `default`.
     pub low_latency_source: String,

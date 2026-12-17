@@ -294,7 +294,8 @@ test("settings page switches shell and toggles low latency preference", async ()
 
   await app.waitFor("text:设置");
   await app.press("text:设置");
-  await app.waitFor("text:低延迟模式（下次启动引擎生效）");
+  await app.waitFor("text:切换后自动重启音频引擎立即生效，当前发送/接收会短暂中断。");
+  expect(app.texts()).toContain("低延迟模式");
   expect(app.texts()).toContain("界面外壳");
   expect(app.texts()).toContain("1.0.2-alpha.2 · debug");
 

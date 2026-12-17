@@ -41,6 +41,9 @@ use audiolink_engine::CaptureFactory;
 enum Command {
     /// Arm or disarm broadcast for all connected peers.
     SetBroadcast(bool),
+    /// Persist-backed low-latency switch changed: hot-apply by restarting the
+    /// engine when it is running (no-op if the value is unchanged).
+    SetLowLatency(bool),
     /// Connect to a peer address (`ip` or `ip:port`).
     Connect(String),
     /// Disconnect a peer identified by full/short fingerprint.
@@ -56,25 +59,31 @@ enum Command {
 /// Internal completion events from spawned async tasks.
 enum Internal {
     ConnectDone {
+        generation: u64,
         addr: String,
         result: Result<NodeId, String>,
     },
     SendStarted {
+        generation: u64,
         peer: NodeId,
         result: Result<(), String>,
     },
     SendStopped {
+        generation: u64,
         peer: NodeId,
         result: Result<(), String>,
     },
     DisconnectDone {
+        generation: u64,
         peer: NodeId,
         result: Result<bool, String>,
     },
     LoopbackStarted {
+        generation: u64,
         result: Result<LoopbackRun, String>,
     },
     LoopbackStopped {
+        generation: u64,
         result: Result<u64, String>,
     },
 }
@@ -240,6 +249,26 @@ pub fn snapshot() -> CoreSnapshot {
             .unwrap_or_else(|poisoned| poisoned.into_inner().clone()),
         None => CoreSnapshot::default(),
     }
+}
+
+/// Sends a command to the service thread only when the service is already
+/// alive. Unlike [`send`], this never starts a stopped service: a preference
+/// changed before the service starts is picked up by `Service::new`.
+fn send_if_alive(command: Command) {
+    let Some(handle) = current_handle() else {
+        return;
+    };
+    if let Err(error) = handle.commands.send(command)
+        && let Ok(mut guard) = handle.snapshot.lock()
+    {
+        guard.error = format!("内核服务不可用：{error}");
+    }
+}
+
+/// Asks the running service to hot-apply the low-latency preference (restart
+/// the engine when needed). Non-blocking; persistence already happened.
+pub fn request_low_latency(enabled: bool) {
+    send_if_alive(Command::SetLowLatency(enabled));
 }
 
 /// Sends a command to the service thread, starting it if needed.
@@ -530,6 +559,26 @@ async fn start_loopback_task(
     }
 }
 
+/// Pure decision for a low-latency preference update (unit-testable without
+/// an engine): unchanged values are ignored; a changed value is only persisted
+/// when no engine runs, otherwise it triggers an engine restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LowLatencyAction {
+    Unchanged,
+    SaveOnly,
+    RestartEngine,
+}
+
+fn low_latency_action(current: bool, requested: bool, engine_running: bool) -> LowLatencyAction {
+    if current == requested {
+        LowLatencyAction::Unchanged
+    } else if engine_running {
+        LowLatencyAction::RestartEngine
+    } else {
+        LowLatencyAction::SaveOnly
+    }
+}
+
 struct Service {
     snapshot: Arc<Mutex<CoreSnapshot>>,
     data_dir: PathBuf,
@@ -537,6 +586,11 @@ struct Service {
     requested_port: u16,
     low_latency: bool,
     codec_summary: String,
+    /// Invalidates in-flight async results when the engine is restarted.
+    engine_generation: u64,
+    /// True while the engine is being torn down and recreated for a
+    /// low-latency switch; snapshots report phase `restarting`.
+    restarting: bool,
     engine: Option<Arc<Engine>>,
     browser: Option<Browser>,
     advertiser: Option<Advertiser>,
@@ -586,6 +640,8 @@ impl Service {
             requested_port: resolve_listen_port(),
             low_latency,
             codec_summary: format_codec_summary(&codec_config(low_latency)),
+            engine_generation: 0,
+            restarting: false,
             engine: None,
             browser: None,
             advertiser: None,
@@ -736,6 +792,7 @@ impl Service {
                 self.send_failed.clear();
                 self.last_error.clear();
             }
+            Command::SetLowLatency(_) => {}
             Command::Connect(text) => {
                 let addr = match parse_connect_addr(&text) {
                     Ok(addr) => addr,
@@ -757,12 +814,14 @@ impl Service {
                 self.last_error.clear();
                 self.connect_pending.insert(key.clone());
                 let tx = internal_tx.clone();
+                let generation = self.engine_generation;
                 tokio::spawn(async move {
                     let result = engine
                         .connect(addr)
                         .await
                         .map_err(|error| error.to_string());
                     let _ = tx.send(Internal::ConnectDone {
+                        generation,
                         addr: key,
                         result,
                     });
@@ -793,12 +852,17 @@ impl Service {
                 self.last_error.clear();
                 self.disconnect_pending.insert(peer);
                 let tx = internal_tx.clone();
+                let generation = self.engine_generation;
                 tokio::spawn(async move {
                     let result = engine
                         .disconnect(peer)
                         .await
                         .map_err(|error| error.to_string());
-                    let _ = tx.send(Internal::DisconnectDone { peer, result });
+                    let _ = tx.send(Internal::DisconnectDone {
+                        generation,
+                        peer,
+                        result,
+                    });
                 });
             }
             Command::StartLoopback => self.begin_loopback(internal_tx),
@@ -829,10 +893,11 @@ impl Service {
         }
         let node_name = self.node_name.clone();
         let main_id = engine.info().id;
+        let generation = self.engine_generation;
         tokio::spawn(async move {
             let result =
                 start_loopback_task(engine, main_id, data_dir, meter, label, node_name).await;
-            let _ = tx.send(Internal::LoopbackStarted { result });
+            let _ = tx.send(Internal::LoopbackStarted { generation, result });
         });
     }
 
@@ -857,6 +922,7 @@ impl Service {
             return;
         };
         let tx = internal_tx.clone();
+        let generation = self.engine_generation;
         tokio::spawn(async move {
             let started = Instant::now();
             let _ = engine.stop_send(run.peer_on_main).await;
@@ -864,14 +930,39 @@ impl Service {
             run.engine.shutdown().await;
             let stop_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             let _ = tx.send(Internal::LoopbackStopped {
+                generation,
                 result: Ok(stop_ms),
             });
         });
     }
 
     fn handle_internal(&mut self, event: Internal) {
+        let stale = match &event {
+            Internal::ConnectDone { generation, .. }
+            | Internal::SendStarted { generation, .. }
+            | Internal::SendStopped { generation, .. }
+            | Internal::DisconnectDone { generation, .. }
+            | Internal::LoopbackStarted { generation, .. }
+            | Internal::LoopbackStopped { generation, .. } => {
+                *generation != self.engine_generation
+            }
+        };
+        if stale {
+            // A loopback task that finished after the main engine restarted
+            // owns a standalone peer engine; shut it down instead of leaking
+            // its audio threads.
+            if let Internal::LoopbackStarted {
+                result: Ok(run), ..
+            } = event
+            {
+                tokio::spawn(async move {
+                    run.engine.shutdown().await;
+                });
+            }
+            return;
+        }
         match event {
-            Internal::ConnectDone { addr, result } => {
+            Internal::ConnectDone { addr, result, .. } => {
                 self.connect_pending.remove(&addr);
                 match result {
                     Ok(id) => {
@@ -884,7 +975,7 @@ impl Service {
                     }
                 }
             }
-            Internal::SendStarted { peer, result } => {
+            Internal::SendStarted { peer, result, .. } => {
                 self.send_pending.remove(&peer);
                 match result {
                     Ok(()) => {
@@ -899,7 +990,7 @@ impl Service {
                     }
                 }
             }
-            Internal::SendStopped { peer, result } => {
+            Internal::SendStopped { peer, result, .. } => {
                 self.stop_pending.remove(&peer);
                 self.sending.remove(&peer);
                 rollog::info("stream", &format!("stopped sending to {}", peer.short()));
@@ -908,7 +999,7 @@ impl Service {
                     self.last_error = format!("停止发送失败：{error}");
                 }
             }
-            Internal::DisconnectDone { peer, result } => {
+            Internal::DisconnectDone { peer, result, .. } => {
                 self.disconnect_pending.remove(&peer);
                 match result {
                     Ok(_) => {
@@ -924,7 +1015,7 @@ impl Service {
                     }
                 }
             }
-            Internal::LoopbackStarted { result } => {
+            Internal::LoopbackStarted { result, .. } => {
                 self.loopback_pending = false;
                 match result {
                     Ok(run) => {
@@ -941,7 +1032,7 @@ impl Service {
                     }
                 }
             }
-            Internal::LoopbackStopped { result } => {
+            Internal::LoopbackStopped { result, .. } => {
                 self.loopback_stopping = false;
                 match result {
                     Ok(stop_ms) => {
@@ -1032,9 +1123,14 @@ impl Service {
                     let engine = Arc::clone(&engine);
                     let tx = internal_tx.clone();
                     let id = peer.id;
+                    let generation = self.engine_generation;
                     tokio::spawn(async move {
                         let result = engine.start_send(id).await.map_err(|error| error.to_string());
-                        let _ = tx.send(Internal::SendStarted { peer: id, result });
+                        let _ = tx.send(Internal::SendStarted {
+                            generation,
+                            peer: id,
+                            result,
+                        });
                     });
                 }
             } else if self.sending.contains(&peer.id) && !self.stop_pending.contains(&peer.id) {
@@ -1042,17 +1138,139 @@ impl Service {
                 let engine = Arc::clone(&engine);
                 let tx = internal_tx.clone();
                 let id = peer.id;
+                let generation = self.engine_generation;
                 tokio::spawn(async move {
                     let result = engine.stop_send(id).await.map_err(|error| error.to_string());
-                    let _ = tx.send(Internal::SendStopped { peer: id, result });
+                    let _ = tx.send(Internal::SendStopped {
+                        generation,
+                        peer: id,
+                        result,
+                    });
                 });
             }
         }
     }
 
+    /// Applies a changed low-latency preference: persists were already written
+    /// by `Core.set_low_latency`; this either saves the value for the next
+    /// start (engine not running) or gracefully stops the old engine and starts
+    /// a new one with the new codec configuration.
+    async fn apply_low_latency(&mut self, enabled: bool) {
+        match low_latency_action(self.low_latency, enabled, self.engine.is_some()) {
+            LowLatencyAction::Unchanged => {
+                rollog::info(
+                    "settings",
+                    &format!("low latency unchanged at {enabled}; no engine restart"),
+                );
+                return;
+            }
+            LowLatencyAction::SaveOnly => {
+                self.low_latency = enabled;
+                self.codec_summary = format_codec_summary(&codec_config(enabled));
+                self.last_error.clear();
+                self.notice = "低延迟设置已保存；音频引擎未运行，下次启动生效".into();
+                rollog::info(
+                    "settings",
+                    &format!(
+                        "low latency set to {enabled}; engine not running, applied on next start"
+                    ),
+                );
+                return;
+            }
+            LowLatencyAction::RestartEngine => {}
+        }
+        self.low_latency = enabled;
+        self.codec_summary = format_codec_summary(&codec_config(enabled));
+        rollog::info(
+            "settings",
+            &format!("low latency set to {enabled}; restarting engine"),
+        );
+        self.restarting = true;
+        self.last_error.clear();
+        self.notice = "正在重启音频引擎以应用低延迟设置…".into();
+        // Publish the restarting phase/notice before awaiting shutdown so the
+        // UI never blocks and can show progress.
+        self.refresh_snapshot();
+        // Invalidate results from async work owned by the old engine.
+        self.engine_generation = self.engine_generation.wrapping_add(1);
+        let _ = shutdown_service(self).await;
+        self.reset_after_restart();
+        self.notice.clear();
+        self.refresh_snapshot();
+        self.start_engine().await;
+        self.restarting = false;
+        if self.engine.is_some() {
+            self.last_error.clear();
+            append_notice(
+                &mut self.notice,
+                if enabled {
+                    "低延迟模式已生效：音频引擎已用 10 ms 帧重启；原有连接与音频流已中断，请重新连接"
+                        .into()
+                } else {
+                    "已切回标准模式：音频引擎已用 20 ms 帧重启；原有连接与音频流已中断，请重新连接"
+                        .into()
+                },
+            );
+            rollog::info(
+                "settings",
+                &format!(
+                    "engine restarted with low_latency={enabled} codec={:?}",
+                    self.codec_summary
+                ),
+            );
+        } else {
+            let error = self.last_error.clone();
+            self.last_error = if error.is_empty() {
+                "低延迟重启失败：引擎未能重新启动".into()
+            } else {
+                format!("低延迟重启失败：{error}")
+            };
+            self.notice = "音频引擎重启失败；请检查错误信息后重试".into();
+            rollog::error(
+                "settings",
+                &format!("engine restart for low latency failed: {}", self.last_error),
+            );
+        }
+    }
+
+    /// Clears per-engine runtime state after the old engine was shut down so
+    /// no stale peers, pending operations or loopback references survive.
+    fn reset_after_restart(&mut self) {
+        self.engine = None;
+        self.browser = None;
+        self.advertiser = None;
+        self.sending.clear();
+        self.send_pending.clear();
+        self.stop_pending.clear();
+        self.send_failed.clear();
+        self.connect_pending.clear();
+        self.disconnect_pending.clear();
+        self.loopback = None;
+        self.loopback_pending = false;
+        self.loopback_stopping = false;
+        self.loopback_phase = "off".into();
+        self.loopback_error.clear();
+        if let Ok(mut slot) = self.capture_device.lock() {
+            slot.clear();
+        }
+        if let Ok(mut slot) = self.playout_device.lock() {
+            slot.clear();
+        }
+        if let Ok(mut slot) = self.loopback_device.lock() {
+            slot.clear();
+        }
+    }
+
     fn refresh_snapshot(&mut self) {
         let mut next = CoreSnapshot {
-            phase: if self.engine.is_some() { "running" } else { "error" }.into(),
+            phase: if self.restarting {
+                "restarting"
+            } else if self.engine.is_some() {
+                "running"
+            } else {
+                "error"
+            }
+            .into(),
             node_name: self.node_name.clone(),
             codec_summary: self.codec_summary.clone(),
             capture_backend: if cfg!(windows) {
@@ -1427,6 +1645,9 @@ async fn run_service(
                         });
                         break;
                     }
+                    Some(Command::SetLowLatency(enabled)) => {
+                        service.apply_low_latency(enabled).await;
+                    }
                     Some(command) => service.handle_command(command, &internal_tx),
                     None => break,
                 }
@@ -1487,6 +1708,37 @@ mod tests {
         assert_eq!(
             format_codec_summary(&low_delay),
             "48 kHz · 2 ch · Opus 160 kbps · 10 ms"
+        );
+    }
+
+    #[test]
+    fn low_latency_action_matrix() {
+        // Same value never restarts, whether the engine is running or not.
+        assert_eq!(
+            low_latency_action(false, false, true),
+            LowLatencyAction::Unchanged
+        );
+        assert_eq!(
+            low_latency_action(true, true, false),
+            LowLatencyAction::Unchanged
+        );
+        // Changed while the engine is stopped is saved for the next start.
+        assert_eq!(
+            low_latency_action(false, true, false),
+            LowLatencyAction::SaveOnly
+        );
+        assert_eq!(
+            low_latency_action(true, false, false),
+            LowLatencyAction::SaveOnly
+        );
+        // Changed while the engine runs triggers the hot restart path.
+        assert_eq!(
+            low_latency_action(false, true, true),
+            LowLatencyAction::RestartEngine
+        );
+        assert_eq!(
+            low_latency_action(true, false, true),
+            LowLatencyAction::RestartEngine
         );
     }
 

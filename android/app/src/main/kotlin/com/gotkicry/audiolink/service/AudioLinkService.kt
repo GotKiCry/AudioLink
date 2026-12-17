@@ -254,6 +254,14 @@ class AudioLinkService : Service() {
         )
 
         /**
+         * 当前存活的 [AudioLinkService] 实例（主线程生命周期登记：`onCreate` 写入、
+         * `onDestroy` 清除）。低延迟开关在 UI 线程调用 companion 的 [setLowLatency]，
+         * 需要热重启引擎时只对这个实例的主线程 post；已销毁的旧实例绝不会被操作。
+         */
+        @Volatile
+        private var activeInstance: AudioLinkService? = null
+
+        /**
          * 服务与 UI 之间的状态通道。
          *
          * 为什么放 `companion`（进程级）而不是靠 bind：Activity 与服务生命周期互相独立
@@ -319,26 +327,49 @@ class AudioLinkService : Service() {
         // ---- 低延迟档：持久化开关 + 水位默认值联动 ----
 
         /**
-         * UI → 服务：切换低延迟档。**只落盘 + 更新水位默认值，不重启任何东西**。
+         * UI → 服务：切换低延迟档。**落盘 + 更新会话镜像与水位默认值；引擎在跑则自动重启引擎立即生效**。
          *
-         * 三件事的顺序就是语义：
-         * 1. **落盘**（[LowLatencyPreference.setEnabled]）：这是"下次启动引擎生效"的载体 ——
-         *    引擎配置在 `engineStart` 里现读，所以值必须先在盘上；
-         * 2. **更新会话镜像**：让 UI 立刻看到新状态（否则开关会弹回旧值）；
+         * 四件事的顺序就是语义：
+         * 1. **落盘**（[LowLatencyPreference.setEnabled]）：作为下次冷启动的持久偏好；
+         * 2. **更新会话镜像**：让 `engineStart` 立刻读到新档位，UI 也立刻看到新状态；
          * 3. **重置水位**到新档的默认值（[LowLatencyDefaults.queueTargetForSwitch]）：
-         *    这是"档位决定默认值"的唯一一次落地（关系与理由见 [LowLatencyDefaults] 的类注释）。
+         *    这是"档位决定默认值"的唯一一次落地（关系与理由见 [LowLatencyDefaults] 的类注释）；
+         * 4. **热重启引擎**（仅当值确实变化且引擎正在运行/启动时）：把 `stopEngine(); startEngine()`
+         *    投递到既有 Service 实例主线程串行执行（见 [LowLatencyHotApply]）。`engineStart`
+         *    在 `engineOperations` 队列里位于 stop 之后，重新读取新的 [lowLatencyEnabled] 生效。
          *
-         * **为什么不重启引擎/前台服务**：正在播放或采集时重启会让用户的音频断一下，
-         * 为了"立即生效"付这个代价不值得（契约：下次启动引擎生效，UI 文案已写明）。
-         * 水位能在本会话立即生效，是因为它是纯 Kotlin 侧的下发值，不涉及内核帧长。
+         * **为什么不重启前台服务/Activity/整个应用**：只重建内核引擎，前台服务、通知与
+         * AudioTrack 播放器都不动；但当前连接与音频流会短暂中断，重启后需要重新连接/协商
+         * （与切换发送源导致的内核重启同一策略）。引擎没在跑时只保存偏好，下次启动自然生效。
          *
-         * 注意：这里**不碰** `player`/`AudioTrack` —— 只改 companion 的 @Volatile 标量，
-         * 实际下发给播放线程仍由 [refreshState] 每拍完成（亲和性纪律）。
+         * 线程安全：本方法可从任意线程调用（NSH host 命令与 Compose 开关都在主线程）；
+         * 对实例的操作经 `mainHandler.post` 回到主线程，并在执行时再次核对实例未销毁/未被替换。
+         * 注意：这里**不碰** `player`/`AudioTrack` —— 实际下发给播放线程仍由 [refreshState] 每拍完成。
          */
         fun setLowLatency(context: Context, enabled: Boolean) {
+            val previous = LowLatencyPreference.isEnabled(context)
             LowLatencyPreference.setEnabled(context, enabled)
             lowLatencyEnabled = enabled
             requestedQueueTargetFrames = LowLatencyDefaults.queueTargetForSwitch(enabled)
+            val valueChanged = previous != enabled
+            if (!valueChanged) return
+            val instance = activeInstance ?: return
+            instance.mainHandler.post {
+                if (instance.destroyed || activeInstance !== instance) return@post
+                val desired = lowLatencyEnabled
+                val engineNeedsNewValue = instance.engineLowLatency != desired
+                if (!LowLatencyHotApply.shouldRestartEngine(
+                        valueChanged = engineNeedsNewValue,
+                        engineActive = instance.engineLifecycle.isActive,
+                    )
+                ) {
+                    return@post
+                }
+                // 与发送源跨态切换同一安全路径：清旧对端快照 + 停止旧引擎，
+                // 新的 start 排在进程级队列里 stop 完成之后，重新读取新 lowLatencyEnabled。
+                instance.stopEngine()
+                instance.startEngine()
+            }
         }
 
         /** UI → 服务：把「溢出/读空」的区间增量基线挪到当前值（累计值不受影响）。 */
@@ -449,10 +480,17 @@ class AudioLinkService : Service() {
     private var destroyed = false
     private var engineStatus: LocalStatus? = null
     private var engineError: String? = null
+
+    /** 本次引擎启动实际传给内核的 lowLatency 值；用于合并重复/连点触发的重启请求。 */
+    @Volatile
+    private var engineLowLatency: Boolean? = null
+
     private val engineLifecycle = EngineLifecycle(
         queue = engineOperations,
         startEngine = {
             withContext(Dispatchers.IO) {
+                val lowLatency = AudioLinkService.lowLatencyEnabled
+                engineLowLatency = lowLatency
                 engineStart(
                     EngineStartConfig(
                         nodeName = Build.MODEL.orEmpty().ifBlank { "Android" },
@@ -474,7 +512,8 @@ class AudioLinkService : Service() {
                         // —— 注意这里已经在 `withContext(Dispatchers.IO)` 里，IO 本身不违规，
                         // 真正的理由是**单一数据源**：盘上值与会话内镜像若有分歧（例如用户切了开关但写盘失败），
                         // 应该以"用户这次会话看到的状态"为准，而不是悄悄用回盘上的旧值。
-                        lowLatency = AudioLinkService.lowLatencyEnabled,
+                        // 每次启动（含低延迟热重启）都在执行时读取会话镜像。
+                        lowLatency = lowLatency,
                     ),
                     playout = pcmFeed,
                     capture = captureArgument(),
@@ -581,10 +620,10 @@ class AudioLinkService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         createChannel()
-        // 低延迟档：服务创建时把持久化的开关读进会话镜像，并让水位默认值跟上。
-        // 放在 onCreate 而不是引擎启动处，是因为**水位与档位是两件事**：水位在本会话立刻要生效，
-        // 而档位（帧长）要等下一次引擎启动（见 companion 的 setLowLatency 说明）。
+        // 低延迟档：服务创建时把持久化的开关读进会话镜像，并让水位默认值跟上；
+        // 运行中切换档位由 companion 的 setLowLatency 投递到本实例主线程热重启引擎。
         applyLowLatencyDefault()
         // 区间口径要在**服务创建时**就起算：环计数从这个实例的 0 开始，
         // 若时长留在"未开始"状态，UI 会出现"区间时长 0 s 而增量 4000 万帧"这种自相矛盾的读数。
@@ -763,6 +802,8 @@ class AudioLinkService : Service() {
     }
 
     override fun onDestroy() {
+        // 先摘掉活跃实例登记：之后 companion::setLowLatency 不会再向这个已销毁实例投递操作。
+        if (activeInstance === this) activeInstance = null
         // 必须先失效发布权限：音频/引擎收尾可能晚于新的 Service 实例。
         destroyed = true
         // **顺序不变量：采集必须在引擎停止之前关掉。**

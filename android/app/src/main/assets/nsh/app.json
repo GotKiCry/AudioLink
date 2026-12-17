@@ -1,1 +1,1 @@
-{"id":"com.gotkicry.audiolink.nsh","window":{"title":"AudioLink","defaultSize":{"width":1100,"height":720},"minSize":{"width":860,"height":600},"titleBar":{"style":"hidden","height":40}}}
+{"id":"com.gotkicry.audiolink.nsh","dataDir":"${homeDir}/AppData/Roaming/com.gotkicry.audiolink.nsh","logDir":"${homeDir}/AppData/Roaming/com.gotkicry.audiolink.nsh/logs","application":{"quitMode":"explicit"},"window":{"title":"AudioLink","defaultSize":{"width":1100,"height":720},"minSize":{"width":860,"height":600},"titleBar":{"style":"hidden","height":40}}}

@@ -53,7 +53,7 @@ data class UiStrings(
     /**
      * 开关说明。**三条信息缺一不可**：代价（帧更短 → 带宽/耗电上升）、
      * 方向（它只管**本端作为发送端**时的帧长；接收端自动跟随对端）、
-     * 生效时机（下次启动引擎生效）。
+     * 生效时机（切换后自动重启音频引擎立即生效，当前发送/接收短暂中断、重启后需重新连接）。
      * 少任何一条，用户都会在"我怎么听不清了"里找不到方向。
      *
      * ⚠️ 这里**刻意不再写"两端需同时开启"**：帧长联动已经落地，接收端跟随发送端，
@@ -340,7 +340,8 @@ private val Zh = UiStrings(
     lowLatencyTitle = "低延迟模式",
     lowLatencyHint = "用更短的音频帧（10 ms）换取更小的延迟，代价是带宽与耗电上升。" +
         "本开关只管这台设备**发送声音**时的帧长；作为接收端收听时，会自动跟随发送方的帧长，" +
-        "不需要两台设备手动调成一样。关闭时发送方向保持默认 20 ms。下次启动引擎生效。",
+        "不需要两台设备手动调成一样。关闭时发送方向保持默认 20 ms。" +
+        "切换后自动重启音频引擎立即生效，当前发送/接收会短暂中断，重启后需重新连接。",
     showDiagnostics = "查看诊断",
     stopAll = "断开全部设备",
     guideHost = "主机",
@@ -587,7 +588,8 @@ private val En = UiStrings(
         "bandwidth and battery. This switch only sets the frame length for audio sent from " +
         "this device; when receiving, it follows the sender's frame length automatically, so " +
         "the two devices no longer need to match settings by hand. Off keeps the default " +
-        "20 ms for sending. Takes effect the next time the engine starts.",
+        "20 ms for sending. Switching automatically restarts the audio engine to apply " +
+        "immediately; current sending/receiving is briefly interrupted and needs to reconnect.",
     showDiagnostics = "View diagnostics",
     stopAll = "Disconnect all devices",
     guideHost = "Host",

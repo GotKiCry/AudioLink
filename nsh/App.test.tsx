@@ -144,7 +144,8 @@ test("settings screen shows tray, startup, logs, NSH data and update states", as
   await app.press("text:设置");
   await app.waitFor("text:关闭到托盘");
   expect(app.texts()).toContain("开机自启");
-  expect(app.texts()).toContain("低延迟模式（下次启动引擎生效）");
+  expect(app.texts()).toContain("低延迟模式");
+  expect(app.texts().some((text) => text.includes("切换后会自动重启音频引擎立即生效"))).toBe(true);
   expect(app.texts()).toContain("软件更新");
   expect(app.texts()).toContain("打开日志目录");
   expect(app.texts()).toContain("导出日志");
@@ -184,6 +185,52 @@ test("settings screen shows tray, startup, logs, NSH data and update states", as
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   expect(app.texts().some((text) => text.includes("audiolink-nsh-logs-"))).toBe(true);
+});
+
+test("toggling low latency restarts the running core engine and applies the new frame length", async () => {
+  const app = await open("./App.tsx", {
+    platform: "windows",
+    width: 1100,
+    height: 720,
+    locale: "zh-CN",
+  });
+
+  await waitSnapshot((snapshot) => snapshot.phase === "running");
+  const initial = Core.settings().lowLatency;
+  const expectedFrame = initial ? "20 ms" : "10 ms";
+  await app.press("text:设置");
+  await app.waitFor("text:关闭到托盘");
+  await app.press("text:低延迟模式");
+  await waitSnapshot(
+    (snapshot) =>
+      snapshot.phase === "running" &&
+      snapshot.codecSummary.includes(expectedFrame) &&
+      (snapshot.notice.includes("已生效") || snapshot.notice.includes("已切回标准模式")),
+  );
+  expect(Core.settings().lowLatency).toBe(!initial);
+  expect(Core.snapshot().codecSummary.includes(expectedFrame)).toBe(true);
+  // Wait for the 250 ms UI snapshot poll to leave the disabled restarting state.
+  const waitEnabled = async () => {
+    const started = Date.now();
+    while (Date.now() - started < 3000) {
+      if (!app.texts().some((text) => text.includes("正在重启音频引擎"))) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error("low latency row stayed in restarting state");
+  };
+  await waitEnabled();
+
+  // Toggle back to leave the local settings unchanged for later runs.
+  await app.press("text:低延迟模式");
+  const restoredFrame = initial ? "10 ms" : "20 ms";
+  await waitSnapshot(
+    (snapshot) =>
+      snapshot.phase === "running" &&
+      snapshot.codecSummary.includes(restoredFrame) &&
+      (snapshot.notice.includes("已生效") || snapshot.notice.includes("已切回标准模式")),
+  );
+  expect(Core.settings().lowLatency).toBe(initial);
+  expect(Core.snapshot().codecSummary.includes(restoredFrame)).toBe(true);
 });
 
 test("settings launch-at-login switch reports the platform error honestly in development", async () => {

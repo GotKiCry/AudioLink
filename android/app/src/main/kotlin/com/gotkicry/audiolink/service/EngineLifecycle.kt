@@ -54,6 +54,9 @@ internal class EngineLifecycle<S>(
     var generation: Long = 0
         private set
 
+    /** True while an engine start/run is requested (including a pending start). */
+    val isActive: Boolean get() = requested && !closed
+
     fun isCurrent(token: Long): Boolean = !closed && token == generation
 
     fun start() {
