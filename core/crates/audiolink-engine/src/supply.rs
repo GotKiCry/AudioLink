@@ -70,6 +70,10 @@ pub(crate) struct CaptureMeter {
     pub(crate) read_timeouts: AtomicU64,
     pub(crate) empty_wakeups: AtomicU64,
     pub(crate) discontinuities: AtomicU64,
+    /// 真实采集数据完成的帧数（进程内诊断口径；不是 wire 字段）。
+    pub(crate) real_frames: AtomicU64,
+    /// 采集空闲时由枢纽补零 PCM 完成的帧数（进程内诊断口径）。
+    pub(crate) filled_frames: AtomicU64,
 }
 
 /// One sampler per physical capture hub, even when multiple sessions subscribe.
@@ -79,9 +83,10 @@ pub(crate) async fn log_capture(meter: Weak<CaptureMeter>, hub_id: u64) {
         let Some(meter) = meter.upgrade() else { return };
         let sealed = meter.sealed.sample(now_monotonic_us());
         log::info!(target: "audiolink_supply",
-            "supply hub={hub_id} sealed=[{sealed}] source_timeouts={} source_empty={} source_discontinuities={}",
+            "supply hub={hub_id} sealed=[{sealed}] source_timeouts={} source_empty={} source_discontinuities={} real_frames={} filled_frames={}",
             meter.read_timeouts.load(Relaxed), meter.empty_wakeups.load(Relaxed),
-            meter.discontinuities.load(Relaxed));
+            meter.discontinuities.load(Relaxed),
+            meter.real_frames.load(Relaxed), meter.filled_frames.load(Relaxed));
     }
 }
 

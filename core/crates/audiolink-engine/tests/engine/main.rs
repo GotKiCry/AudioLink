@@ -44,4 +44,5 @@ mod queue_reject_burst;
 mod receiver_epoch;
 mod reconnect_receipt;
 mod session_replacement;
+mod silence_frame_continuity;
 mod sink_watchdog;

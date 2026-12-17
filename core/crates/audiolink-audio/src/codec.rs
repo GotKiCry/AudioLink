@@ -474,6 +474,37 @@ mod tests {
     }
 
     #[test]
+    fn 全零_pcm_编码为非空有效静音包() {
+        // 静音补帧走的就是普通 encode 路径：输入全零 PCM，产出的报文必须非空、
+        // 能被对应帧长的解码器正常解出整帧，且解码样本接近零（不是错误/PLC）。
+        let mut packet = vec![0u8; proto_budget::SUGGESTED_OUTPUT];
+        for base in [CodecConfig::m1_default(), CodecConfig::m1_low_delay_tight()] {
+            let mut encoder = OpusEncoder::new(base).unwrap();
+            let mut decoder = OpusDecoder::new(base).unwrap();
+            let frame = vec![0.0f32; base.interleaved_frame()];
+            let mut pcm = vec![1.0f32; base.interleaved_frame()];
+            // 连续编码多帧，确认编码器在静音输入下不会退化为 DTX/空包。
+            for index in 0..5 {
+                let written = encoder.encode_into(&frame, &mut packet).unwrap();
+                assert!(
+                    written > 0,
+                    "{} ms 静音帧第 {index} 帧编码为空（不允许 DTX 静音帧消失）",
+                    base.frame_ms
+                );
+                let decoded = decoder.decode_into(&packet[..written], &mut pcm).unwrap();
+                assert_eq!(decoded, base.interleaved_frame());
+                assert_eq!(decoder.plc_count(), 0);
+                let peak = pcm.iter().fold(0.0f32, |acc, value| acc.max(value.abs()));
+                assert!(
+                    peak < 0.02,
+                    "{} ms 静音帧解码峰值 {peak} 过高",
+                    base.frame_ms
+                );
+            }
+        }
+    }
+
+    #[test]
     fn 丢包隐藏产出非静音且计数() {
         let config = CodecConfig::m1_default();
         let mut encoder = OpusEncoder::new(config).unwrap();

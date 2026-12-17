@@ -3017,7 +3017,10 @@ fn session_encoder_main(
             }
         };
         if written == 0 {
-            continue; // DTX 静默帧：不占序号
+            // 当前档位不启用 DTX：静音补帧是普通的全零 PCM，正常编码路径必须产出非空报文，
+            // 且 seq / sample_index 必须随帧推进。若未来开启 DTX，这里不能静默 `continue`
+            // 把帧号跳过 —— 否则接收端会把静音期看成序号黑洞/丢包。
+            continue;
         }
         let packet = EncodedFrame {
             seq: frame.seq,
@@ -3056,7 +3059,8 @@ impl CaptureHub {
     /// 一个会话放手；最后一个会话放手才真正停采集。
     ///
     /// 采集线程自己会在这之后退出，这里只放下它的句柄（detach）—— 不在会话停止的路径上
-    /// 阻塞等采集线程收尾：它可能正卡在一次 200 ms 的读取里，而会话该走就走。
+    /// 阻塞等采集线程收尾：它可能正卡在一次有界读取里（读超时已缩短到不超过一帧周期 + 一帧宽限），
+    /// 而会话该走就走。
     fn release(&self) {
         if self.subscribers.fetch_sub(1, Ordering::AcqRel) != 1 {
             return;
@@ -3130,6 +3134,99 @@ impl HubClock {
         self.seq = self.seq.wrapping_add(1);
         self.sample_index = self.sample_index.wrapping_add(frame_samples);
         Some(current)
+    }
+}
+
+/// 采集空闲时补静音帧的壁钟节拍器。
+///
+/// # 为什么在采集枢纽而不是 WASAPI 源里做
+///
+/// 「没有新 PCM」不只发生在 Windows loopback 的空闲端点：Android 采集源、合成源和测试源都
+/// 可能连续返回 `Ok(None)` / 不足一帧。放在枢纽这一层，所有平台共用同一条**序号与样本时间轴**，
+/// 且 `HubClock::next` 仍由同一处推进，多会话共享的 seq / sample_index 不会被拆成两套。
+///
+/// # 计时口径
+///
+/// `fill_due` 是「下一帧必须由零 PCM 补齐的判定时刻」：
+/// - **有真实数据**：`on_real_samples` 按当前未满帧还缺多少样本，把判定点放在「这帧样本按
+///   48 kHz 实时补齐所需时间」之后，再加一整帧宽限。设备事件/调度抖动在宽限内到达就不算静音，
+///   不会插入虚假零帧。
+/// - **无数据**：读超时正好落在 `fill_due`，此时只补「当前帧缺的样本数」，不预填下一帧；
+///   下一判定点在原网格上加一帧周期，所以稳态静音严格按 `frame_ms` 产帧。
+/// - **长停顿**：若线程被抢占到落后超过一帧，保留原网格会让下一拍立刻再补一次（突发）；
+///   这里退回「现在 + 一帧周期」，保证最多每帧周期补一帧，恢复后不批量追赶。
+#[derive(Debug, Clone, Copy)]
+struct SilencePacer {
+    period: Duration,
+    grace: Duration,
+    fill_due: Instant,
+}
+
+impl SilencePacer {
+    fn new(frame_ms: u32, now: Instant) -> Self {
+        let period = Duration::from_millis(u64::from(frame_ms.max(1)));
+        // 半帧宽限只能是「接近」，整帧宽限才能吸收真正迟到一帧的设备事件/调度抖动：
+        // 宽限只推迟进入静音后的第一帧与判定点，稳态静音补帧仍严格按一帧周期推进
+        // （`on_silence_frame` 沿原网格加一帧，`read_timeout` 不再重复加宽限）。
+        let grace = period;
+        Self {
+            period,
+            grace,
+            fill_due: now + period + grace,
+        }
+    }
+
+    /// 采集源重建后重新对齐节拍（丢弃旧截止点，从头等一帧 + 宽限）。
+    fn reset(&mut self, now: Instant) {
+        self.fill_due = now + self.period + self.grace;
+    }
+
+    /// 下次读取最多阻塞到判定时刻；若已到点也至少等 1 ms，把机会留给刚到的真实数据。
+    fn read_timeout(&self, now: Instant) -> Duration {
+        let remaining = self.fill_due.saturating_duration_since(now);
+        if remaining < Duration::from_millis(1) {
+            Duration::from_millis(1)
+        } else {
+            remaining
+        }
+    }
+
+    fn fill_due(&self) -> Instant {
+        self.fill_due
+    }
+
+    /// 补帧判定点减掉一帧宽限，得到该帧按帧网格应封口的时刻。
+    fn seal_time(&self, due: Instant) -> Instant {
+        due.checked_sub(self.grace).unwrap_or(due)
+    }
+
+    /// 真实 PCM 进入组帧器后按「剩余样本数 × 帧周期 / 整帧样本数 + 宽限」重排判定点。
+    fn on_real_samples(&mut self, now: Instant, buffered_samples: usize, frame_len: usize) {
+        let len = u32::try_from(frame_len).unwrap_or(1).max(1);
+        let need = u32::try_from(frame_len.saturating_sub(buffered_samples)).unwrap_or(len);
+        let remaining = self.period * need / len;
+        self.fill_due = now + remaining + self.grace;
+    }
+
+    /// 刚补完一帧零 PCM：默认沿原网格推进一帧；落后超过一帧时重置到「现在 + 一帧」。
+    fn on_silence_frame(&mut self, now: Instant) {
+        let next = self.fill_due + self.period;
+        self.fill_due = if next <= now { now + self.period } else { next };
+    }
+}
+
+/// 小步等待到指定时刻，期间检查和响应停止标志（避免一次睡满整个帧周期拖慢停流）。
+fn wait_until(stop: &AtomicBool, target: Instant) {
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let now = Instant::now();
+        if now >= target {
+            return;
+        }
+        let step = (target - now).min(Duration::from_millis(5));
+        std::thread::sleep(step);
     }
 }
 
@@ -3590,6 +3687,79 @@ fn start_capture_hub(
     }
 }
 
+/// 把组帧器里已就绪的帧编号、记录探针并广播出去。
+///
+/// 真实数据帧的 `sealed_at` 沿用原位（取当前时刻）；静音补出的帧传入其应封口时刻
+/// `sealed_at_override` —— 它可能比实际补帧时刻早一帧宽限，下游据此看到的仍是正常节拍。
+#[allow(clippy::too_many_arguments)]
+fn publish_ready_frames(
+    chunker: &mut FrameChunker,
+    clock: &mut HubClock,
+    applied_epoch: &mut i64,
+    epoch_us: &AtomicI64,
+    frame_samples: u32,
+    tap: Option<&Arc<MeasurementTap>>,
+    sample_origin_us: &AtomicU64,
+    meter: &crate::supply::CaptureMeter,
+    frames: &broadcast::Sender<HubFrame>,
+    sealed_at_override: Option<Instant>,
+) {
+    while let Some(frame) = chunker.next_frame() {
+        // M4：接收端广播的共同基准一到，编号就对到同一条时间轴上（只在这儿改一次）。
+        let want_epoch = epoch_us.load(Ordering::Relaxed);
+        if want_epoch != *applied_epoch {
+            *applied_epoch = want_epoch;
+            if let Ok(start_at_us) = u64::try_from(want_epoch) {
+                clock.align_epoch(start_at_us);
+                tracing::info!(start_at_us, "M4 发送端已对齐接收端广播的共同基准");
+            }
+        }
+        let sealed_at = sealed_at_override.unwrap_or_else(Instant::now);
+        let now_us = now_monotonic_us();
+        let Some((seq, sample_index)) = clock.next(frame_samples, now_us) else {
+            // 共同起点还没到：这一帧不发（它的编号在接收端没有可比性）。
+            continue;
+        };
+        // 探针记在枢纽这一层：一帧只封口一次，多会话不会各记一遍。
+        if let Some(tap) = tap.as_ref() {
+            tap.record_sealed(seq, sealed_at);
+        }
+        sample_origin_us.store(
+            now_us.saturating_sub(u64::from(sample_index) * 1_000_000 / 48_000),
+            Ordering::Release,
+        );
+        meter.sealed.record(seq, now_us);
+        let hub_frame = HubFrame {
+            seq,
+            sample_index,
+            pcm: Arc::new(frame.to_vec()),
+            sealed_at,
+        };
+        // 没有订阅者时发送会失败（旧的帧被丢掉）—— 那是「会话都停了、采集还没停」的正常瞬态。
+        let _ = frames.send(hub_frame);
+    }
+}
+
+/// 采集枢纽线程：**在本线程内**创建 `CaptureSource`（`!Send`，谁用谁建）。
+///
+/// 它只干一件事：把采集到的 PCM 切成固定帧长、编号、广播出去。编码留给各会话自己 ——
+/// 于是「同一串帧、同一套编号」被全组共享，而每会话仍可各用自己的码率。
+///
+/// # 静音期间保持帧节奏（docs/86）
+///
+/// 采集源空闲（WASAPI loopback 端点无渲染活动时事件超时返回 `Ok(None)`）并不等于没有流：
+/// 若此时停止产帧，发送端 seq / sample_index 冻结，接收端无法用序号连续性区分「发送端静音」
+/// 与「网络丢包/延迟」。所以枢纽在 **没有真实 PCM 到达时按 `frame_ms` 节奏补零 PCM**，
+/// 让每一帧仍走正常组帧 → 编号 → 各会话 Opus 编码路径（默认 DTX 关闭，全零输入产出的仍是
+/// 非空有效 Opus 静音帧）。
+///
+/// 关键时序约束：
+/// - 读取超时跟着 `SilencePacer` 的判定时刻走（最多一帧周期 + 一帧宽限），不再用 200 ms，
+///   停止标志最迟在一个判定窗口内被看到；
+/// - 真实数据到时只补「当前帧缺的零样本」，绝不预填下一帧，真实→静音→真实切换的样本与
+///   序号都连续；
+/// - 判定加一整帧宽限吸收设备事件/调度抖动，活跃真实流不会因为一次迟到被插入多余零帧；
+/// - 掉落/长停顿后不批量追赶，最多每帧周期补一帧，避免接收端成批到达。
 #[allow(clippy::too_many_arguments)]
 fn hub_main(
     factory: &(dyn Fn() -> Result<Box<dyn CaptureSource>, AudioError> + Send + Sync),
@@ -3602,6 +3772,10 @@ fn hub_main(
     sample_origin_us: Arc<AtomicU64>,
     meter: Arc<crate::supply::CaptureMeter>,
 ) {
+    // 补静音帧要按 10/20 ms 准点唤醒；Windows 默认 15.6 ms 粒度会把 10 ms 帧拖成 15.6 ms，
+    // 与编码/播放线程同一口径把粒度提到 1 ms（docs/70）。
+    #[cfg(windows)]
+    let _timer_resolution = TimerResolutionGuard::new();
     boost_audio_thread_priority();
     let open_capture = || {
         let source = factory().map_err(|error| audio_error(&error))?;
@@ -3630,16 +3804,45 @@ fn hub_main(
     let mut clock = HubClock::default();
     let mut applied_epoch = i64::MIN;
     let frame_samples = frame_ms.saturating_mul(48_000) / 1000;
+    let frame_len = chunker.frame_len();
+    // 静音补帧用的全零缓冲：开局分配一次，稳态零分配。
+    let zero_pcm = vec![0.0f32; frame_len];
+    let mut pacer = SilencePacer::new(frame_ms, Instant::now());
     let mut samples: Vec<f32> =
         Vec::with_capacity(usize::try_from(frame_samples.saturating_mul(8)).unwrap_or(7_680));
 
     while !stop.load(Ordering::Relaxed) {
-        match capture.read(&mut samples, Duration::from_millis(200)) {
+        let timeout = pacer.read_timeout(Instant::now());
+        let mut idle = false;
+        match capture.read(&mut samples, timeout) {
             Ok(Some(packet)) => {
                 if packet.discontinuity {
                     meter.discontinuities.fetch_add(1, Ordering::Relaxed);
                 }
-                chunker.push(&samples);
+                if samples.is_empty() {
+                    // 空包不推进样本时间轴，但也不能按「有新数据」重排截止点。
+                    idle = true;
+                } else {
+                    let before = chunker.ready_frames();
+                    chunker.push(&samples);
+                    let completed = chunker.ready_frames().saturating_sub(before);
+                    meter
+                        .real_frames
+                        .fetch_add(completed as u64, Ordering::Relaxed);
+                    pacer.on_real_samples(Instant::now(), chunker.buffered_samples(), frame_len);
+                    publish_ready_frames(
+                        &mut chunker,
+                        &mut clock,
+                        &mut applied_epoch,
+                        &epoch_us,
+                        frame_samples,
+                        tap.as_ref(),
+                        &sample_origin_us,
+                        &meter,
+                        &frames,
+                        None,
+                    );
+                }
             }
             Ok(None) => {
                 let stats = capture.stats();
@@ -3649,8 +3852,8 @@ fn hub_main(
                 meter
                     .empty_wakeups
                     .store(stats.empty_wakeups, Ordering::Relaxed);
-                // 空闲端点零数据不是错误（坑清单 #12）：什么都不做，绝不报错断流。
-                // 采集侧不再直接写会话遥测 —— 枢纽是引擎级的，没有「属于哪个会话」这回事。
+                // 空闲端点零数据不是错误（坑清单 #12）：绝不报错断流；由下面的静音补帧保持节奏。
+                idle = true;
             }
             Err(error) => {
                 tracing::warn!(%error, "capture lost; reopening the selected endpoint");
@@ -3665,6 +3868,7 @@ fn hub_main(
                     }
                     if let Ok(source) = open_capture() {
                         capture = source;
+                        pacer.reset(Instant::now());
                         break;
                     }
                     backoff_ms = (backoff_ms * 2).min(2_000);
@@ -3673,40 +3877,48 @@ fn hub_main(
             }
         }
 
-        while let Some(frame) = chunker.next_frame() {
-            // M4：接收端广播的共同基准一到，编号就对到同一条时间轴上（只在这儿改一次）。
-            let want_epoch = epoch_us.load(Ordering::Relaxed);
-            if want_epoch != applied_epoch {
-                applied_epoch = want_epoch;
-                if let Ok(start_at_us) = u64::try_from(want_epoch) {
-                    clock.align_epoch(start_at_us);
-                    tracing::info!(start_at_us, "M4 发送端已对齐接收端广播的共同基准");
-                }
-            }
-            let sealed_at = Instant::now();
-            let now_us = now_monotonic_us();
-            let Some((seq, sample_index)) = clock.next(frame_samples, now_us) else {
-                // 共同起点还没到：这一帧不发（它的编号在接收端没有可比性）。
-                continue;
-            };
-            // 探针记在枢纽这一层：一帧只封口一次，多会话不会各记一遍。
-            if let Some(tap) = tap.as_ref() {
-                tap.record_sealed(seq, sealed_at);
-            }
-            sample_origin_us.store(
-                now_us.saturating_sub(u64::from(sample_index) * 1_000_000 / 48_000),
-                Ordering::Release,
-            );
-            meter.sealed.record(seq, now_us);
-            let hub_frame = HubFrame {
-                seq,
-                sample_index,
-                pcm: Arc::new(frame.to_vec()),
-                sealed_at,
-            };
-            // 没有订阅者时发送会失败（旧的帧被丢掉）—— 那是「会话都停了、采集还没停」的正常瞬态。
-            let _ = frames.send(hub_frame);
+        if !idle || stop.load(Ordering::Relaxed) {
+            continue;
         }
+
+        let due = pacer.fill_due();
+        let now = Instant::now();
+        if now < due {
+            // 采集源未按超时阻塞（立即返回 `Ok(None)` / 空包）：睡到判定时刻，避免忙等。
+            wait_until(&stop, due);
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+        }
+        // 没有订阅者（会话还没订阅编码帧或正在收尾的瞬态）：不补静音帧、不推进编号；
+        // 只按周期等待，等订阅者出现后下一帧再恢复节奏。
+        if frames.receiver_count() == 0 {
+            pacer.on_silence_frame(Instant::now());
+            continue;
+        }
+        // 到点仍无真实 PCM：只补当前未满帧缺的零样本（不预填下一帧），走正常组帧/编号/编码。
+        let need = frame_len.saturating_sub(chunker.buffered_samples());
+        let before = chunker.ready_frames();
+        if need > 0 {
+            chunker.push(&zero_pcm[..need]);
+        }
+        let completed = chunker.ready_frames().saturating_sub(before);
+        meter
+            .filled_frames
+            .fetch_add(completed as u64, Ordering::Relaxed);
+        pacer.on_silence_frame(Instant::now());
+        publish_ready_frames(
+            &mut chunker,
+            &mut clock,
+            &mut applied_epoch,
+            &epoch_us,
+            frame_samples,
+            tap.as_ref(),
+            &sample_origin_us,
+            &meter,
+            &frames,
+            Some(pacer.seal_time(due)),
+        );
     }
 
     capture.stop();
@@ -6354,4 +6566,6 @@ mod nack;
 mod playout_tests;
 #[cfg(test)]
 mod sender_tests;
+#[cfg(test)]
+mod silence_tests;
 mod sink_watchdog;

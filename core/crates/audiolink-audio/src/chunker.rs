@@ -75,6 +75,14 @@ impl FrameChunker {
         self.ready
     }
 
+    /// 当前尚未写满一帧的已写入交错样本数（`0..frame_len`）。
+    ///
+    /// 采集枢纽按它计算「离下一帧还缺多少零 PCM」：静音补帧只补齐当前帧，
+    /// 不预填下一帧，真实数据恢复时才不会夹带多余静音样本。
+    pub fn buffered_samples(&self) -> usize {
+        self.write_offset
+    }
+
     /// 统计计数。
     pub fn stats(&self) -> ChunkerStats {
         self.stats
@@ -154,6 +162,23 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    #[test]
+    fn 缓冲样本数随写入与出帧正确变化() {
+        let mut chunker = FrameChunker::new(10, 2).unwrap();
+        assert_eq!(chunker.buffered_samples(), 0);
+        chunker.push(&[1.0; 300]);
+        assert_eq!(chunker.buffered_samples(), 300);
+        assert_eq!(chunker.ready_frames(), 0);
+        chunker.push(&[2.0; 660]);
+        assert_eq!(chunker.buffered_samples(), 0);
+        assert_eq!(chunker.ready_frames(), 1);
+        assert!(chunker.next_frame().is_some());
+        chunker.push(&[3.0; 100]);
+        assert_eq!(chunker.buffered_samples(), 100);
+        chunker.reset();
+        assert_eq!(chunker.buffered_samples(), 0);
+    }
 
     #[test]
     fn 不足一帧时取不出帧() {
