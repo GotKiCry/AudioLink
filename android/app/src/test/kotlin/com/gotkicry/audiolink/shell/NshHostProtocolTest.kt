@@ -1,0 +1,313 @@
+package com.gotkicry.audiolink.shell
+
+import com.gotkicry.audiolink.capture.CaptureSourceKind
+import com.gotkicry.audiolink.capture.CaptureState
+import com.gotkicry.audiolink.service.LanDiscoveryState
+import com.gotkicry.audiolink.service.LanHost
+import com.gotkicry.audiolink.service.PeerUi
+import com.gotkicry.audiolink.service.PlaybackUiState
+import com.gotkicry.audiolink.service.SenderUiState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NshHostProtocolTest {
+
+    private fun sampleState() = PlaybackUiState(
+        serviceRunning = true,
+        playing = true,
+        lowLatency = true,
+        sampleRate = 48_000,
+        channelCount = 2,
+        requestedBufferFrames = 960,
+        actualBufferFrames = 1_920,
+        trackUnderruns = 3,
+        framesWritten = 12_345,
+        engineRunning = true,
+        engineName = "PJZ110",
+        engineIdShort = "ABCD1234",
+        engineAddr = "192.168.3.21:58290",
+        engineCanReceive = true,
+        engineCanSend = true,
+        peers = listOf(
+            PeerUi(
+                idShort = "PEER0001",
+                name = "客厅电脑",
+                addr = "192.168.3.10:58290",
+                state = "streaming",
+                stateLabel = "已连接",
+                e2eLatencyUs = 25_000,
+                bitrateBps = 160_000,
+                lossPct = 0.5,
+                idHex = "full-peer-hex",
+                localGain = 1_000u,
+                rttUs = 12_000,
+                negotiatedFrameMs = 20,
+            ),
+        ),
+        captureSelection = CaptureSourceKind.SystemLoopback,
+        captureState = CaptureState.Running,
+        captureNote = "正在采集",
+        sender = SenderUiState(
+            targetAddr = "192.168.3.10",
+            peerIdShort = "PEER0001",
+            sending = true,
+            note = "",
+        ),
+    )
+
+    private fun inputs(state: PlaybackUiState = sampleState()) = NshHostProtocol.StateInputs(
+        appVersion = "1.0.2-alpha.2",
+        debug = true,
+        state = state,
+        telemetry = NshHostProtocol.TelemetrySnapshot(
+            peers = 1,
+            streamId = 7,
+            rttUs = 120_000,
+            jitterUs = 900,
+            jitterP95Us = 2_000,
+            lossPctX100 = 4,
+            bitrateBps = 161_000,
+            frameMs = 20,
+            channels = 2,
+            bufferLevelUs = 40_000,
+            underruns = 0,
+            plcCount = 1,
+            lateDrops = 2,
+            e2eLatencyUs = 25_000,
+        ),
+        discovery = LanDiscoveryState(
+            hosts = listOf(LanHost("HOST0001", "书房电脑", "192.168.3.10:58290", true)),
+            scanning = false,
+        ),
+        settings = NshHostProtocol.SettingsSnapshot(lowLatencyEnabled = true),
+        update = NshHostProtocol.UpdateSnapshot(
+            state = "available",
+            currentVersion = "1.0.2-alpha.2",
+            version = "1.0.3",
+            notes = "fixes",
+            publishedAt = "2026-12-01T00:00:00Z",
+        ),
+        hostNotice = null,
+    )
+
+    @Test
+    fun validateRequestRequiresApiVersionOne() {
+        assertNull(NshHostProtocol.validateRequest(mapOf("api" to 1)))
+        assertNotNull(NshHostProtocol.validateRequest(null))
+        assertNotNull(NshHostProtocol.validateRequest(mapOf("api" to 2)))
+        assertNotNull(NshHostProtocol.validateRequest(mapOf("cmd" to "service.start")))
+        assertTrue(NshHostProtocol.validateRequest(mapOf("api" to 2))!!.contains("expected 1"))
+    }
+
+    @Test
+    fun parseCommandAcceptsKnownCommandsAndValidatesArguments() {
+        val start = NshHostProtocol.parseCommand(mapOf("api" to 1, "cmd" to "service.start"))
+        assertTrue(start is NshHostProtocol.CommandParse.Valid)
+        assertEquals("service.start", (start as NshHostProtocol.CommandParse.Valid).name)
+
+        val connect = NshHostProtocol.parseCommand(
+            mapOf("api" to 1, "cmd" to "sender.connect", "addr" to " 192.168.3.10 "),
+        )
+        assertEquals(
+            "192.168.3.10",
+            (connect as NshHostProtocol.CommandParse.Valid).args["addr"],
+        )
+
+        val capture = NshHostProtocol.parseCommand(
+            mapOf("api" to 1, "cmd" to "capture.select", "source" to "systemLoopback"),
+        )
+        assertEquals(
+            "systemLoopback",
+            (capture as NshHostProtocol.CommandParse.Valid).args["source"],
+        )
+
+        val gain = NshHostProtocol.parseCommand(
+            mapOf(
+                "api" to 1,
+                "cmd" to "peer.setGain",
+                "peerIdHex" to "abc",
+                "gainPermille" to 1500,
+            ),
+        )
+        assertEquals(1500, (gain as NshHostProtocol.CommandParse.Valid).args["gainPermille"])
+
+        val lowLatency = NshHostProtocol.parseCommand(
+            mapOf("api" to 1, "cmd" to "settings.setLowLatency", "enabled" to true),
+        )
+        assertEquals(true, (lowLatency as NshHostProtocol.CommandParse.Valid).args["enabled"])
+    }
+
+    @Test
+    fun parseCommandRejectsBadArgumentsWithStableCodes() {
+        fun invalid(data: Any?) = NshHostProtocol.parseCommand(data) as NshHostProtocol.CommandParse.Invalid
+
+        assertEquals("E_INVALID_ARGS", invalid(null).code)
+        assertEquals("E_INVALID_ARGS", invalid(mapOf("api" to 1)).code)
+        assertEquals("E_UNKNOWN_CMD", invalid(mapOf("api" to 1, "cmd" to "service.restart")).code)
+        assertEquals(
+            "E_INVALID_ARGS",
+            invalid(mapOf("api" to 1, "cmd" to "sender.connect", "addr" to "  ")).code,
+        )
+        assertEquals(
+            "E_INVALID_ARGS",
+            invalid(mapOf("api" to 1, "cmd" to "capture.select", "source" to "camera")).code,
+        )
+        assertEquals(
+            "E_INVALID_ARGS",
+            invalid(mapOf("api" to 1, "cmd" to "peer.disconnect")).code,
+        )
+        assertEquals(
+            "E_INVALID_ARGS",
+            invalid(
+                mapOf(
+                    "api" to 1,
+                    "cmd" to "peer.setGain",
+                    "peerIdHex" to "abc",
+                    "gainPermille" to 2001,
+                ),
+            ).code,
+        )
+        assertEquals(
+            "E_INVALID_ARGS",
+            invalid(mapOf("api" to 1, "cmd" to "settings.setLowLatency", "enabled" to "yes")).code,
+        )
+    }
+
+    @Test
+    fun commandAndErrorEnvelopesCarryApiVersion() {
+        val ok = NshHostProtocol.okCommand("service.start")
+        assertEquals(true, ok["ok"])
+        assertEquals(1, ok["api"])
+        @Suppress("UNCHECKED_CAST")
+        val result = ok["result"] as Map<String, Any>
+        assertEquals(true, result["accepted"])
+        assertEquals("service.start", result["command"])
+
+        val error = NshHostProtocol.error("E_BUSY", "already connecting")
+        assertEquals(false, error["ok"])
+        assertEquals(1, error["api"])
+        @Suppress("UNCHECKED_CAST")
+        val body = error["error"] as Map<String, Any>
+        assertEquals("E_BUSY", body["code"])
+        assertEquals("already connecting", body["message"])
+    }
+
+    @Test
+    fun stateSnapshotMapsRealServiceDiscoveryAndTelemetryFields() {
+        val envelope = NshHostProtocol.okState(inputs())
+        assertEquals(true, envelope["ok"])
+        assertEquals(1, envelope["api"])
+
+        @Suppress("UNCHECKED_CAST")
+        val state = envelope["state"] as Map<String, Any>
+
+        @Suppress("UNCHECKED_CAST")
+        val host = state["host"] as Map<String, Any>
+        assertEquals("android", host["platform"])
+        assertEquals("1.0.2-alpha.2", host["versionName"])
+        assertEquals(true, host["debug"])
+        assertEquals("nsh", host["shell"])
+
+        @Suppress("UNCHECKED_CAST")
+        val service = state["service"] as Map<String, Any>
+        assertEquals(true, service["running"])
+        assertEquals(48_000, service["sampleRate"])
+        assertEquals(12_345L, service["framesWritten"])
+        assertEquals("", service["lastError"])
+
+        @Suppress("UNCHECKED_CAST")
+        val engine = state["engine"] as Map<String, Any>
+        assertEquals("PJZ110", engine["name"])
+        assertEquals("192.168.3.21:58290", engine["addr"])
+
+        @Suppress("UNCHECKED_CAST")
+        val peers = state["peers"] as List<Map<String, Any>>
+        assertEquals(1, peers.size)
+        assertEquals("full-peer-hex", peers[0]["idHex"])
+        assertEquals(true, peers[0]["streaming"])
+        assertEquals(50, peers[0]["lossPctX100"])
+        assertEquals(1000, peers[0]["localGainPermille"])
+        assertEquals(20, peers[0]["negotiatedFrameMs"])
+
+        @Suppress("UNCHECKED_CAST")
+        val capture = state["capture"] as Map<String, Any>
+        assertEquals("systemLoopback", capture["selection"])
+        assertEquals("Running", capture["state"])
+
+        @Suppress("UNCHECKED_CAST")
+        val sender = state["sender"] as Map<String, Any>
+        assertEquals("192.168.3.10", sender["targetAddr"])
+        assertEquals(true, sender["sending"])
+        assertEquals(true, sender["hasSession"])
+        assertEquals("", sender["note"])
+
+        @Suppress("UNCHECKED_CAST")
+        val telemetry = state["telemetry"] as Map<String, Any>
+        assertEquals(true, telemetry["available"])
+        assertEquals(120_000L, telemetry["rttUs"])
+        assertEquals(4, telemetry["lossPctX100"])
+        assertEquals(1L, telemetry["plcCount"])
+
+        @Suppress("UNCHECKED_CAST")
+        val discovery = state["discovery"] as Map<String, Any>
+        @Suppress("UNCHECKED_CAST")
+        val hosts = discovery["hosts"] as List<Map<String, Any>>
+        assertEquals("书房电脑", hosts[0]["name"])
+        assertEquals(true, hosts[0]["compatible"])
+
+        @Suppress("UNCHECKED_CAST")
+        val update = state["update"] as Map<String, Any>
+        assertEquals("available", update["state"])
+        assertEquals("1.0.3", update["version"])
+
+        @Suppress("UNCHECKED_CAST")
+        val settings = state["settings"] as Map<String, Any>
+        assertEquals(true, settings["lowLatencyEnabled"])
+    }
+
+    @Test
+    fun stateSnapshotUsesHonestSentinelsWhenDataIsMissingAndContainsNoNulls() {
+        val envelope = NshHostProtocol.okState(
+            inputs(PlaybackUiState()).copy(
+                telemetry = null,
+                discovery = LanDiscoveryState(),
+                hostNotice = NshHostProtocol.HostNotice("mic_permission_denied"),
+            ),
+        )
+        @Suppress("UNCHECKED_CAST")
+        val state = envelope["state"] as Map<String, Any>
+
+        @Suppress("UNCHECKED_CAST")
+        val service = state["service"] as Map<String, Any>
+        assertEquals(false, service["running"])
+        assertEquals("", service["lastError"])
+
+        @Suppress("UNCHECKED_CAST")
+        val capture = state["capture"] as Map<String, Any>
+        assertEquals("off", capture["selection"])
+        assertEquals("Idle", capture["state"])
+
+        @Suppress("UNCHECKED_CAST")
+        val telemetry = state["telemetry"] as Map<String, Any>
+        assertEquals(false, telemetry["available"])
+        assertFalse(telemetry.containsKey("rttUs"))
+
+        @Suppress("UNCHECKED_CAST")
+        val notice = state["hostNotice"] as Map<String, Any>
+        assertEquals("mic_permission_denied", notice["code"])
+
+        assertTrue(noNulls(envelope))
+    }
+
+    private fun noNulls(value: Any?): Boolean = when (value) {
+        null -> false
+        is Map<*, *> -> value.values.all(::noNulls)
+        is List<*> -> value.all(::noNulls)
+        is Double, is Float -> false
+        else -> true
+    }
+}

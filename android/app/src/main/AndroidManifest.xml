@@ -47,16 +47,22 @@
     <application
         android:name=".AudioLinkApp"
         android:allowBackup="false"
+        android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.AudioLink">
 
+        <!-- M2：configChanges 扩到 NSH 文档建议的集合，旋转/字号/深浅/密度/语言时
+             不重建 Activity，NshView 自己跟随尺寸与主题并保留界面状态；旧 Compose
+             本就依赖此声明避免重建（曾只列四项）。windowSoftInputMode=adjustResize
+             让 NshView 自己把输入框滚出键盘（文档明确不要用 adjustPan）。 -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
-            android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
