@@ -8,7 +8,9 @@
 > Windows ⇄ Android 双向，多设备并发，组内同步 ±10 ms，Opus 编码，全链路加密。
 
 **状态：`v0.1.0` 已可用** —— Windows 安装包与绿色版、Android APK（arm64-v8a / armeabi-v7a）均已产出，
-内核测试 437 项、CI 五个 job 全绿。**用户怎么用请看 [`docs/manual/`](docs/manual/)。**
+内核测试 437 项；发布流水线在 `.github/workflows/release.yml`。**用户怎么用请看 [`docs/manual/`](docs/manual/)。**
+
+> **当前外壳（2026-12-17，NSH 迁移 M0–M5）**：界面已迁移到 **NSH（Native Shell）+ Apple 风格设计基线**。Windows 当前外壳是 `nsh/`（真实 Rust core + 托盘/自启/窗口状态/日志/本地更新/Inno 安装器）；Android 仍以 `android/` Kotlin 宿主承载 Service/低延迟音频/MediaProjection/UniFFI/自更新，UI 通过 `nsh.aar` + `NshView` 加载 `nsh/AndroidApp.tsx` bundle。旧 `desktop/`（Tauri）与旧 Android Compose UI 保留为 legacy/回退界面，不再新增功能。迁移文档见 [`docs/79`](docs/79-nsh-migration-m0.md)–[`docs/84`](docs/84-nsh-migration-m5.md)；Windows 代码签名、生产更新公钥/feed 与 8h soak 等外部待办以 `docs/84` 为准。
 
 ---
 
@@ -63,12 +65,13 @@ AudioLink 参考了 **[HeHang0/AudioShare](https://github.com/HeHang0/AudioShare
 | 层 | 选型 |
 |---|---|
 | 跨平台内核 | **Rust**（`core/crates/*`）：协议 / Opus / 抖动缓冲 / 时钟同步 / 混音 / 发现 |
-| 桌面端 | **Tauri 2 + React 19 + TypeScript + Tailwind 4**（托盘 / 自启 / 自动更新） |
-| Android 端 | **Kotlin + Jetpack Compose（Material 3）**，经 **JNI/UniFFI** 调用同一内核 |
+| Windows 当前外壳 | **NSH（Native Shell 0.10.0）**：`nsh/`（TSX + Rust `nshm` 桥接真实 core；Apple 风格基线；`nsh/tools/package-windows.ps1` 产出 Inno 安装器） |
+| 旧 Windows 外壳（legacy） | Tauri 2 + React 19 + TypeScript + Tailwind 4（`desktop/`，保留作回退） |
+| Android 端 | **Kotlin 宿主 + NSH 嵌入**：`nsh.aar` + `NshView` 加载 `nsh/AndroidApp.tsx` bundle；保留 AudioLinkService/四类 FGS/低延迟音频/MediaProjection/UniFFI/自更新。旧 Compose UI 为 legacy/回退（`android/.../ui/`） |
 | 音频 | Windows：`wasapi`（loopback 采集 + render 播放）；Android：`AudioPlaybackCapture` / `AudioRecord` / `AudioTrack` |
 | 编解码 | `opus-rs`（纯 Rust，零 C 依赖） |
 | 传输 | `quinn`（QUIC：音频走数据报，控制走可靠流） |
-| 版本矩阵 | compileSdk 37 / **targetSdk 36** / **minSdk 26**（API 26 = 低延迟播放门槛）/ AGP 9.4 / Gradle 9.7.1 / JDK 17 |
+| 版本矩阵 | compileSdk 37 / **targetSdk 36** / **minSdk 26**（API 26 = 低延迟播放门槛）/ AGP 9.4 / Gradle 9.7.1 / JDK 17；NSH 工具链 1.99.1（根 1.96.1 不动） |
 
 > `targetSdk` **必须停在 36**：目标 SDK 37 会强制 `ACCESS_LOCAL_NETWORK` 运行时权限，未授权时局域网收发全部失败。详见 `docs/04-tech-stack.md` ADR-009。
 
@@ -90,8 +93,12 @@ AudioLink/
 │  ├─ audiolink-engine        #   编排：会话 / 同步组 / 遥测
 │  ├─ audiolink-ffi           #   UniFFI 导出（供 Kotlin 调用）
 │  └─ audiolink-tools         #   alp2-dump / latency-probe / soak-runner
-├─ desktop/                   # Tauri 2 桌面端（src/ + src-tauri/）
-├─ android/                   # Kotlin + Compose 应用（含 cargo-ndk 构建脚本）
+├─ nsh/                       # 当前跨平台外壳：NSH 0.10.0（TSX + Rust nshm + Apple 风格基线）
+│  ├─ App.tsx / AndroidApp.tsx / src/ / theme.json / locales/
+│  ├─ ext/audiolink-nsh-bridge/   # 真实 core 的 nshm 桥接（独立 workspace）
+│  └─ tools/                  # nsh.ps1 / package-windows.ps1 / build-android-bundle.ps1
+├─ desktop/                   # legacy/回退：旧 Tauri 2 + React 桌面端（Fluent 2）
+├─ android/                   # Android 宿主：Kotlin Service/音频/UniFFI + NSH 嵌入（旧 Compose UI 为回退）
 ├─ docs/                      # 规划文档（见下）
 ├─ tools/                     # 校验与测量脚本
 └─ .github/workflows/         # CI 与发布流水线
@@ -111,8 +118,11 @@ AudioLink/
 | [`docs/05-roadmap.md`](docs/05-roadmap.md) | M0–M5 里程碑、验收标准、风险清单 |
 | [`docs/06-dev-environment.md`](docs/06-dev-environment.md) | 开发环境、构建命令、踩坑清单、CI 设计 |
 | [`docs/07-migration-notes.md`](docs/07-migration-notes.md) | 从 AudioPipe 迁移：继承什么、绝不再犯什么、合规红线 |
-| [`docs/08-ui-spec.md`](docs/08-ui-spec.md) | 桌面端与 Android 端 UI 规格、文案与视觉验收 |
+| [`docs/08-ui-spec.md`](docs/08-ui-spec.md) | 桌面端与 Android 端 UI 规格、文案与视觉验收（历史 Fluent 2 口径） |
 | [`docs/09-benchmark-notes.md`](docs/09-benchmark-notes.md) | 对标研究（Snapcast / Jamulus / AudioRelay 等）与设计约束 |
+| [`docs/79`](docs/79-nsh-migration-m0.md) – [`docs/84`](docs/84-nsh-migration-m5.md) | NSH 迁移 M0–M5：方案/真实 core/Android 嵌入/Windows 产品化/M4 评估/M5 收口与 owner 待办 |
+
+> 设计系统当前基线为 NSH + Apple 风格（[`DESIGN.md`](DESIGN.md) 顶部「当前设计基线」、`nsh/theme.json`、`docs/79` §6）；Fluent 2 / macOS HIG 旧规范与样张在 `docs/design/` 中历史归档保留。
 
 ---
 
@@ -130,8 +140,14 @@ cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test --workspace --exclude audiolink-desktop
 
-# 3) 桌面端
+# 3) 旧桌面端（legacy；仅回退/维护时）
 cd desktop; pnpm install; pnpm tauri dev
+
+# 3b) 当前 NSH 外壳（Windows / Android 嵌入 bundle）
+pwsh nsh/tools/nsh.ps1 check
+pwsh nsh/tools/nsh.ps1 test
+pwsh nsh/tools/package-windows.ps1               # 产出 Windows 安装器/zip/更新归档
+pwsh nsh/tools/build-android-bundle.ps1          # 重新生成 android/app/src/main/assets/nsh
 
 # 4) Android（先编 Rust 内核，再打 APK）
 cd ..\android

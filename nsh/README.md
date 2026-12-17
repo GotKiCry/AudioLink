@@ -1,15 +1,42 @@
-# AudioLink NSH (M0 prototype + M1 real core + M2 Android embedded shell + M3 Windows productization + M4 Android engine evaluation)
+# AudioLink NSH (M0 prototype + M1 real core + M2 Android embedded shell + M3 Windows productization + M4 Android engine evaluation + M5 closure)
 
 This directory is the standalone **Native Shell (NSH)** app for the AudioLink
-UI migration. It sits outside the root Cargo workspace so the existing product
-gates, `desktop/`, `android/`, and `core/` stay untouched.
+UI migration and is the **current cross-platform shell** (Windows desktop +
+Android embedded UI bundle). It sits outside the root Cargo workspace so the
+existing product gates, legacy `desktop/`, `android/` host and `core/` stay
+untouched.
+
+## Migration documents (docs/79–84)
 
 - M0 feasibility report: [`docs/79-nsh-migration-m0.md`](../docs/79-nsh-migration-m0.md)
 - M1 real-core report and Go/No-Go decision: [`docs/80-nsh-migration-m1.md`](../docs/80-nsh-migration-m1.md)
 - M2 Android NshView embedding + host channel report: [`docs/81-nsh-migration-m2.md`](../docs/81-nsh-migration-m2.md)
 - M3 Windows productization report (tray/update/installer/a11y): [`docs/82-nsh-migration-m3.md`](../docs/82-nsh-migration-m3.md)
 - M4 Android engine in-process evaluation report (keep UniFFI/JNA): [`docs/83-nsh-migration-m4.md`](../docs/83-nsh-migration-m4.md)
+- **M5 migration closure (design/docs, license compliance, updater-backup fix, owner TODOs)**: [`docs/84-nsh-migration-m5.md`](../docs/84-nsh-migration-m5.md)
 - PC NSH legacy-config compatibility removal (Owner 2026-12-17): see the addendum at the top of [`docs/82-nsh-migration-m3.md`](../docs/82-nsh-migration-m3.md); NSH now uses only its own data directory and identity flow.
+
+## M5: migration closure
+
+- Design baseline: NSH + `apple-design-skill` Apple HIG baseline (`docs/79` §6,
+  `nsh/theme.json`, `nsh/src/design.ts`, `nsh/App.tsx`, `nsh/AndroidApp.tsx`);
+  Fluent 2 / macOS HIG documents in `docs/design/` are archived history.
+- License compliance: `docs/compliance/license-report.md` /
+  `THIRD-PARTY-NOTICES.md` now include `nsh/ext` metadata (merged by
+  `tools/license-audit.ps1`) plus the verified NSH AAR runtime component list
+  (`docs/compliance/nsh-aar-components.md` + `.json`); synced to Android assets.
+- Updater cleanup: stale `.nsh-updater-old-<pid>-AudioLink NSH.exe` backups
+  are removed safely at startup by the bridge (`src/maintenance.rs`), and
+  `tools/package-windows.ps1` patches the generated Inno script to delete
+  them on install/uninstall.
+- Legacy shells: `desktop/` (Tauri + Fluent 2) and the old Android Compose UI
+  are marked legacy/fallback in docs/AGENTS files, kept intact for rollback;
+  Android Kotlin Service/audio/FFI/self-update remain product core.
+- External owner TODOs (not pretended done): Windows code signing certificate
+  + signtool, production updater public key / signing key / feed / `latest.json`
+  release flow, 8h soak, real tray-menu/keyboard-focus/reduceMotion/fontScale
+  screenshots, multi-monitor hot-plug, Android M2 unverified items, AAR size
+  strategy. See `docs/84-nsh-migration-m5.md`.
 
 ## M4: Android engine in-process evaluation (no production path switch)
 
@@ -271,6 +298,7 @@ nsh/
     src/settings.rs          NSH settings (own data dir), identity snapshot, update feed URL
     src/rollog.rs            rolling core.log, log info/export, open log dir
     src/paths.rs             NSH data/log/export directory resolution
+    src/maintenance.rs       startup cleanup of stale `.nsh-updater-old-*` backups
     src/lib.rs               Bridge/Core module exports + Ed25519 manifest verification tests
   tools/nsh.ps1              wrapper that works around repo Cargo config
   tools/package-windows.ps1  Windows package helper (adds per-user Inno Setup 6 to PATH)

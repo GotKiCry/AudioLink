@@ -8,6 +8,8 @@
 //!   the NSH UI thread only exchanges small snapshots and command messages.
 
 #[cfg_attr(not(windows), allow(dead_code))]
+mod maintenance;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod meter;
 mod model;
 mod paths;
@@ -60,6 +62,22 @@ pub struct Core;
 impl Core {
     /// Starts the local engine service (idempotent). Call once when the UI mounts.
     pub fn start() {
+        let removed = maintenance::cleanup_updater_backups();
+        if !removed.is_empty() {
+            let names: Vec<String> = removed
+                .iter()
+                .filter_map(|path| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .collect();
+            rollog::info(
+                "updater",
+                &format!(
+                    "removed {} stale updater backup(s): {}",
+                    removed.len(),
+                    names.join(", ")
+                ),
+            );
+        }
         service::start();
     }
 

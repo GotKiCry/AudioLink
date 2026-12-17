@@ -1,6 +1,6 @@
 # 83 · Native Shell（NSH）迁移 M4：Android 引擎进程内化评估
 
-> 日期：2026-12-17　|　状态：M4（评估 + 探针/基准，不切换生产路径）　|　范围：新增本文、更新 `nsh/README.md` 索引与 `docs/81` 的 M2 更正块；不改 `core/`、`android/` 源码、`desktop/`、根 Cargo/toolchain/config 与 CI
+> 日期：2026-12-17　|　状态：M4 完成（评估 + 探针/基准，不切换生产路径）；M5 已按本结论收口（保持 UniFFI/JNA，见 `docs/84-nsh-migration-m5.md`）　|　范围：新增本文、更新 `nsh/README.md` 索引与 `docs/81` 的 M2 更正块；不改 `core/`、`android/` 源码、`desktop/`、根 Cargo/toolchain/config 与 CI
 > 关联：M0 [`79-nsh-migration-m0.md`](79-nsh-migration-m0.md)、M1 [`80-nsh-migration-m1.md`](80-nsh-migration-m1.md)、M2 [`81-nsh-migration-m2.md`](81-nsh-migration-m2.md)、M3 [`82-nsh-migration-m3.md`](82-nsh-migration-m3.md)；原始探针/基准与日志在 `target/evidence/nsh-m4/`（按 `docs/AGENTS.md` 不入库）
 
 ## 0. 结论摘要

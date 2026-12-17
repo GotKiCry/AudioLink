@@ -1,82 +1,49 @@
 ---
 name: AudioLink
-description: 局域网低延迟音频广播控制台 —— 基准语言为 Microsoft Fluent 2（Windows 11 口径），macOS 为桌面端可选外观，Android 以 Material 3 结构承载同一套令牌与状态语义。
+description: 局域网低延迟音频广播控制台 —— 当前界面基线为 NSH（Native Shell，TSX + Rust nshm）上的 Apple 风格设计基线（apple-design-skill / Apple HIG）；旧 Fluent 2 与 macOS HIG 规范已归档，仅作历史记录。
 colors:
-  # ── 基准语言 Fluent 2：深色（默认，夜间听音是主场景） ──
-  window: "#202020"
-  chrome: "#272727"
-  surface: "#2B2B2B"
-  surface-2: "#323232"
-  sunken: "#1A1A1A"
-  line: "rgba(255,255,255,0.08)"
-  line-strong: "rgba(255,255,255,0.14)"
-  text: "#FFFFFF"
-  text-2: "#C5C5C5"
-  text-3: "#9A9A9A"
-  accent: "#4CC2FF"
-  accent-hover: "#6BCDFF"
-  accent-pressed: "#8AD8FF"
-  accent-on: "#003A5C"
-  ok: "#6CCB5F"
-  warn: "#FCE100"
-  idle: "#9A9BA3"
-  danger: "#FF99A4"
-  layer: "rgba(58,58,58,0.298)"
-  # ── 基准语言 Fluent 2：浅色（同一台机器的日间版本，不是深色反转） ──
-  window-light: "#F3F3F3"
-  chrome-light: "#F9F9F9"
-  surface-light: "#FBFBFB"
-  surface-2-light: "#F5F5F5"
-  sunken-light: "#EDEDED"
-  line-light: "rgba(0,0,0,0.06)"
-  line-strong-light: "rgba(0,0,0,0.14)"
-  text-light: "#1B1B1B"
-  text-2-light: "#616161"
-  text-3-light: "#6E6E73"
-  accent-light: "#0F6CBD"
-  accent-hover-light: "#1C7ECB"
-  accent-on-light: "#FFFFFF"
-  ok-light: "#0F7B0F"
-  warn-light: "#9D5D00"
-  idle-light: "#6E6E73"
-  danger-light: "#C42B1C"
-  layer-light: "rgba(255,255,255,0.502)"
+  # 当前基线（docs/79 §6 / nsh/theme.json）：浅色（左）与深色（-dark）
+  canvas: "#F2F2F7"
+  canvas-dark: "#000000"
+  surface: "#FFFFFF"
+  surface-dark: "#1C1C1E"
+  ink: "#000000"
+  ink-dark: "#FFFFFF"
+  ink-2: "#636366"
+  ink-2-dark: "#AEAEB2"
+  accent: "#0071EC"
+  accent-dark: "#0974DF"
+  accent-ink: "#0062CE"
+  accent-ink-dark: "#3F9EFF"
+  primary-foreground: "#FFFFFF"
+  signal: "#1B7F37"
+  signal-dark: "#4CD964"
+  warn: "#9A5B00"
+  warn-dark: "#FFD60A"
+  danger: "#C62F2A"
+  danger-dark: "#FF6961"
+  border: "#D1D1D6"
+  border-dark: "#38383A"
+  ring: "#0071EC"
+  ring-dark: "#3F9EFF"
+  secondary: "#E5E5EA"
+  secondary-dark: "#2C2C2E"
+  muted: "#EDEDF2"
+  muted-dark: "#242426"
 typography:
-  caption:
-    fontFamily: "Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI, system-ui, sans-serif"
-    fontSize: "12px"
-    fontWeight: 400
-    lineHeight: 16
-  body:
-    fontFamily: "Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI, system-ui, sans-serif"
-    fontSize: "14px"
-    fontWeight: 400
-    lineHeight: 20
-  subtitle:
-    fontFamily: "Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI, system-ui, sans-serif"
-    fontSize: "20px"
-    fontWeight: 600
-    lineHeight: 28
-  title:
-    fontFamily: "Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI, sans-serif"
-    fontSize: "28px"
-    fontWeight: 600
-    lineHeight: 36
-  numeral:
-    fontFamily: "Cascadia Mono, Cascadia Code, Consolas, IBM Plex Mono, monospace"
-    fontSize: "12px"
-    fontWeight: 400
-    lineHeight: 16
-    letterSpacing: "0.01em"
+  fontFamily: "system-ui"
+  monoFamily: "ui-monospace"
+  largeTitle: { desktop: "26/32 700", mobile: "34/41 700" }
+  title2: { desktop: "17/22 700", mobile: "22/28 700" }
+  title3: { desktop: "15/20 600", mobile: "20/25 600" }
+  headline: { desktop: "13/16 700", mobile: "17/22 600" }
+  body: { desktop: "13/16 400", mobile: "17/22 400" }
+  callout: { desktop: "12/15 400", mobile: "16/21 400" }
+  footnote: { desktop: "10/13 400", mobile: "13/18 400" }
+  caption: { desktop: "11/13 400", mobile: "12/16 400" }
 rounded:
-  small: "2px"
-  control: "4px"
-  card: "8px"
-  overlay: "8px"
-  pill: "999px"
-  macos-control: "6px"
-  macos-card: "10px"
-  macos-panel: "12px"
+  card: "14px"
+  control: "10px"
 spacing:
   base: "4px"
   xs: "4px"
@@ -85,55 +52,80 @@ spacing:
   lg: "16px"
   xl: "20px"
   xxl: "24px"
-components:
-  button-accent:
-    backgroundColor: "{colors.accent}"
-    textColor: "{colors.accent-on}"
-    rounded: "{rounded.control}"
-    padding: "5px 11px 6px"
-    height: "32px"
-  button-standard:
-    backgroundColor: "{colors.layer}"
-    textColor: "{colors.text}"
-    rounded: "{rounded.control}"
-    padding: "5px 11px 6px"
-    height: "32px"
-  button-subtle:
-    backgroundColor: "transparent"
-    textColor: "{colors.text}"
-    rounded: "{rounded.control}"
-    padding: "5px 11px 6px"
-    height: "32px"
-  card:
-    backgroundColor: "{colors.layer}"
-    textColor: "{colors.text}"
-    rounded: "{rounded.card}"
-    padding: "16px"
-  flyout:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.text}"
-    rounded: "{rounded.overlay}"
-    padding: "12px 14px"
-  input:
-    backgroundColor: "{colors.layer}"
-    textColor: "{colors.text}"
-    rounded: "{rounded.control}"
-    padding: "5px 10px 6px"
-    height: "32px"
-  segmented:
-    backgroundColor: "{colors.layer}"
-    textColor: "{colors.text-2}"
-    rounded: "{rounded.control}"
-    height: "32px"
 ---
 
 # AudioLink 设计系统（DESIGN.md）
 
-> **本文是项目设计的唯一权威（single source of truth），机读令牌在 YAML frontmatter。**
-> 上游依据（规范调研，只读）：`docs/design/fluent-2.md`（Fluent 2 / Windows 11，**生效**）、`docs/design/macos-hig.md`（macOS HIG，**已归档，不生效**）。
-> 视觉基准（可运行样张）：`docs/design/preview/fluent.html`（**唯一**；macOS 样张已移入 `docs/design/archive/`）。
-> 落地目标：`desktop/`（Tauri 2 + React 19 + Tailwind v4）与 `android/`（Kotlin + Compose M3）。
-> 效力顺序：**本文 > 样张 > 规范调研稿 > 既有代码**。界面要变，先改本文。
+> **当前生效基线（2026-12-17 起，NSH 迁移 M5 收口）：Native Shell（NSH）+ `apple-design-skill` 的 Apple 风格基线。**
+> - 契约与依据：`docs/79-nsh-migration-m0.md` §6（Apple 风格基线选择与对比度实算）、本文「当前设计基线」。
+> - 机读 token 与实现：`nsh/theme.json`（颜色/圆角/字体）、`nsh/src/design.ts`（Apple 字号阶梯）、`nsh/App.tsx`（Windows 桌面 NSH 壳）与 `nsh/AndroidApp.tsx`（Android 嵌入 NSH 壳）。
+> - 当前产品壳：Windows 为 `nsh/`（NSH 独立壳，真实 Rust core + NSH nshm）；Android 为 `nsh/AndroidApp.tsx` 经 `nsh.aar` + `NshView` 嵌入现有 Kotlin 宿主（Service/音频/UniFFI/自更新保留）。旧 `desktop/`（Tauri 2 + React + Fluent 2）与旧 Android Compose UI 为 **legacy / 回退界面**，不再新增功能。
+> - **历史归档**：Microsoft Fluent 2 / Windows 11 与 macOS HIG 调研稿、旧样张保留在 `docs/design/`（`fluent-2.md`、`macos-hig.md`、`preview/fluent.html`、`archive/macos-preview.html`），**不再声称是当前唯一生效语言**；本文下方「历史归档：Fluent 2 设计系统（2026-09 至 2026-12-17）」原样保留为历史记录。
+> - 效力顺序（当前）：`docs/79` §6 + 本文「当前设计基线」> `nsh/theme.json` / `nsh/src/design.ts` > `nsh/App.tsx` / `nsh/AndroidApp.tsx`。界面要变，先改契约与 token。
+
+## 当前设计基线（NSH + Apple 风格，2026-12-17 起生效）
+
+### 产品定位与主屏单一职责
+
+AudioLink 是家庭/小型工作室的局域网实时音频分发控制台：把 Windows 电脑系统声音或 Android 手机声音低延迟、可选同步地推给同网段其他设备。使用者常夜间长时间挂着它，靠余光判断“在推什么、给谁、是否健康”；手机端随时拿起切换接收/发送。主 Console 屏三秒内回答“现在在推什么、给了谁、链路是否正常”，并让主操作一键可达；设备详情/诊断/设置渐进披露，不与主状态争焦点。
+
+### 颜色 Token（`nsh/theme.json`，深浅各自校准，不提供 app 内主题开关）
+
+| 语义 | 浅色 | 深色 | 用途 |
+|---|---|---|---|
+| `background`（canvas） | `#F2F2F7` | `#000000` | 页面底 / 分组背景 |
+| `card`（surface） | `#FFFFFF` | `#1C1C1E` | 卡片 / 分组列表 / 指标单元 |
+| `foreground`（ink） | `#000000` | `#FFFFFF` | 主文字 / 主要图标 |
+| `muted-foreground`（ink2） | `#636366` | `#AEAEB2` | 次要文字 / 单位 / 离线状态 |
+| `primary`（accent） | `#0071EC` | `#0974DF` | 唯一主操作填充 / 选中 |
+| `primary-foreground` | `#FFFFFF` | `#FFFFFF` | 主按钮文字（对 accent 4.59:1） |
+| `accentink` | `#0062CE` | `#3F9EFF` | 可交互文字 / 选中 tab 文字 / 焦点 |
+| `signal` | `#1B7F37` | `#4CD964` | 仅“音频在流动 / 正在接收”语义绿 + 声纹带 |
+| `warn` | `#9A5B00` | `#FFD60A` | 网络不稳 / 重连提示 |
+| `danger` / `destructive` | `#C62F2A` | `#FF6961` | 失败 / 断开 / 破坏性操作 |
+| `border` | `#D1D1D6` | `#38383A` | 发丝分隔线（装饰，不承载正文） |
+| `ring` | `#0071EC` | `#3F9EFF` | 焦点环 |
+
+规则：一个颜色只表达一个意思；状态永远“颜色 + 圆点形状 + 文字”双通道；正文/小字对比度 ≥ 4.5:1、图形/非文字 ≥ 3:1（实算见 `docs/79` §6.2 与 `nsh/tools/contrast.mjs`）。
+
+### 字体与字号阶梯（`nsh/src/design.ts`）
+
+系统 UI 字体（`system-ui`；Windows = Segoe UI Variable，Android = Roboto/系统字体）；等宽仅用于数值/协议标识符（`ui-monospace`）。单位 pt，与 NSH style `fontSize/lineHeight` 同值：
+
+| 语义角色 | 桌面（macOS 口径） | 手机（iOS Large 口径） | 用途 |
+|---|---|---|---|
+| `largeTitle` | 26 / 32 · 700 | 34 / 41 · 700 | 主屏标题 |
+| `title2` | 17 / 22 · 700 | 22 / 28 · 700 | 关键读数、空态标题 |
+| `title3` | 15 / 20 · 600 | 20 / 25 · 600 | 分区标题 |
+| `headline` | 13 / 16 · 700 | 17 / 22 · 600 | 按钮/强调正文 |
+| `body` | 13 / 16 · 400 | 17 / 22 · 400 | 正文、列表主行 |
+| `callout` | 12 / 15 · 400 | 16 / 21 · 400 | 按钮文字、次级说明 |
+| `footnote` | 10 / 13 · 400 | 13 / 18 · 400 | 设备详情、版权/说明 |
+| `caption` | 11 / 13 · 400 | 12 / 16 · 400 | 徽标、极简辅助 |
+
+文字随系统字号缩放；大字号布局允许换行/纵向堆叠。禁用 italic/全大写/字重 500/700 以外的新档。
+
+### 布局、材质与动效
+
+- **按可用空间而非设备类型布局**：宽度阈值 720pt（`isWideWidth`）；桌面默认 1100×720、最小 860×600，侧栏 236pt + 主区；手机单列 + 底部 2 tab（接收/发送，48dp + safe-area）。
+- **内容层不使用玻璃/渐变/阴影堆叠**：内容只用 `canvas`/`surface` 与发丝线、14pt 卡片圆角、10pt 控件圆角；玻璃/轻模糊只允许出现在浮层（若使用），不进入卡片内容。Android 端使用同一 token 语义与无玻璃实体表面。
+- **控件**：来自 `nsh/base` `Button`/`Input`/`TitleBar`；一屏 ≤ 1 枚实心 accent 主按钮；交互态具备 hover / active / disabled / focus-visible，焦点环 `focus-visible:ring-2 focus-visible:ring-ring`；Android 触控目标 ≥ 48dp。
+- **签名元素**：唯一的 **Signal Ribbon**（Canvas 声纹带），由真实采集/播放峰值或流状态驱动；`reduceMotion()`（系统关闭动画）时立即静止平坦；仅在“音频流动”时使用 `signal` 绿。
+- **底部不放关键操作/关键信息**：手机主操作放在拇指易达区域；桌面侧栏只一级导航。
+- **中英双语**：`nsh/locales/app.yml` 为 NSH 壳唯一文案源（en + zh-CN），`nsh check` 校验；旧 Compose 的 `UiStrings.kt` 仅随 legacy 界面维护。
+- **无障碍**：Canvas 带 `role="image"` + 中英 label；tab bar `role="tablist"`；状态不只靠颜色；无头 `nsh test` 覆盖主要 UI 状态（键盘焦点走查/最大字体截图等未验项见 `docs/84`）。
+- **错误文案**：给成因 + 恢复路径，不写“未知错误”，不展示假进度/假数据。
+
+### 未决/后续（非阻塞）
+
+- 多显示器真实热插拔与混合 DPI、Narrator/TalkBack 语音走查、最大字体截图等交互未验项见 `docs/84-nsh-migration-m5.md` 的 owner 待办。
+- Android 旧 Compose 回退界面仅在 NSH 壳异常/用户手动切回时使用，样式按旧 Fluent 2 保留但不再作为新设计依据。
+
+---
+
+## 历史归档：Fluent 2 设计系统（2026-09 至 2026-12-17）
+
+> 以下为旧版 `DESIGN.md` 原文（Microsoft Fluent 2 / Windows 11 口径 + Android Material 3 承载 + `desktop/` / `android/` Compose 落地清单）。自 2026-12-17 NSH 迁移 M5 起已归档，不再作为当前唯一生效语言；保留供追溯旧界面、旧样张与历史决策。旧规范调研稿与样张仍在 `docs/design/` 中保留（见 `docs/design/README.md`）。
 
 ## Overview
 

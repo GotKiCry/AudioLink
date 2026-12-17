@@ -2,6 +2,8 @@
 
 > 面向**使用者**。想改代码请看 [`CONTRIBUTING.md`](../../CONTRIBUTING.md)；设计细节在 [`docs/`](../)。
 > English version: [`user-guide.en-US.md`](user-guide.en-US.md)
+>
+> **2026-12-17 说明**：本次迁移新增 Windows **NSH 新版外壳**安装包 `AudioLink NSH-setup.exe`（独立应用 `AudioLink NSH` / `com.gotkicry.audiolink.nsh`，独立数据目录 `%APPDATA%\com.gotkicry.audiolink.nsh`，不覆盖旧 Tauri 版），以及 Android 默认启用 NSH 界面（设置页可切回「经典界面」）。下表仍描述旧 Tauri/绿色版/APK 形态；NSH 新壳的本地更新、未签名/开发测试更新源等现状与外部待办见 [`docs/84-nsh-migration-m5.md`](../84-nsh-migration-m5.md)。
 
 ---
 
