@@ -3,7 +3,7 @@
 > For **users**. To change the code, see [`CONTRIBUTING.md`](../../CONTRIBUTING.md); design details live in [`docs/`](../).
 > 中文版：[`user-guide.zh-CN.md`](user-guide.zh-CN.md)
 >
-> **2026-12-17 note**: the migration adds a Windows **NSH shell** installer `AudioLink-setup.exe` (separate app `AudioLink` / `com.gotkicry.audiolink.nsh`, separate data directory `%APPDATA%\com.gotkicry.audiolink.nsh`; it does not overwrite the classic Tauri app), and the Android APK now defaults to the NSH shell (Settings can switch back to the classic UI). The table below still describes the classic Tauri/portable/APK builds; see [`docs/84-nsh-migration-m5.md`](../84-nsh-migration-m5.md) for NSH update status (development test feed/unsigned build) and owner TODOs.
+> **2026-12-17 note**: the migration adds a Windows **NSH shell** installer `AudioLink-setup.exe` (separate app `AudioLink` / `com.gotkicry.audiolink.nsh`, separate data directory `%APPDATA%\com.gotkicry.audiolink.nsh`; it does not overwrite the classic Tauri app), and the Android APK now uses **NSH as its only UI** (the old Compose UI and the "classic UI" switch were removed); opening it shows the connect entry and main action on the first screen without scrolling (see [`docs/86`](../86-android-ui-redesign.md)). The table below still describes the classic Tauri/portable/APK builds; see [`docs/84-nsh-migration-m5.md`](../84-nsh-migration-m5.md) for NSH update status (development test feed/unsigned build) and owner TODOs.
 
 ---
 

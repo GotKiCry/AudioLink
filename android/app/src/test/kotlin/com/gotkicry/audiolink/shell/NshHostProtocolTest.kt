@@ -148,6 +148,11 @@ class NshHostProtocolTest {
         assertEquals("E_INVALID_ARGS", invalid(null).code)
         assertEquals("E_INVALID_ARGS", invalid(mapOf("api" to 1)).code)
         assertEquals("E_UNKNOWN_CMD", invalid(mapOf("api" to 1, "cmd" to "service.restart")).code)
+        // 2026-12-17：旧 Compose 回退已删除，shell.useLegacy 不再是合法命令。
+        assertEquals(
+            "E_UNKNOWN_CMD",
+            invalid(mapOf("api" to 1, "cmd" to "shell.useLegacy")).code,
+        )
         assertEquals(
             "E_INVALID_ARGS",
             invalid(mapOf("api" to 1, "cmd" to "sender.connect", "addr" to "  ")).code,

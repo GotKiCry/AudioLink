@@ -26,7 +26,6 @@ export const Commands = {
   updateDownload: "update.download",
   updateInstall: "update.install",
   discoveryRefresh: "discovery.refresh",
-  shellUseLegacy: "shell.useLegacy",
 } as const;
 
 export interface ServiceState {

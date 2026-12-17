@@ -157,8 +157,10 @@ host channel (`nsh/src/host.ts` ↔ `android/app/src/main/kotlin/com/gotkicry/au
   `settings.setLowLatency` (persists `LowLatencyPreference` and, when the
   engine is active, restarts the engine on the service main thread so the new
   Opus frame length applies immediately without stopping the foreground
-  service/activity), `update.check/download/install`, `discovery.refresh`,
-  `shell.useLegacy`.
+  service/activity), `update.check/download/install`, `discovery.refresh`.
+  The former `shell.useLegacy` command was removed on 2026-12-17 together with
+  the legacy Compose UI; `host.shell: "nsh"` stays as a read-only v1 state
+  field for wire compatibility.
 - Envelopes always carry `api: 1`; errors/timeouts/version mismatch surface as
   explicit UI error states (`nsh/src/host.ts`, `AndroidApp.tsx`).
 - `nsh.json` grants only `host: ["audiolink.*"]` (plus `windows: true` so the
@@ -177,11 +179,12 @@ The bundled assets are committed so the Android Gradle build does not require
 the NSH CLI; re-run the script after changing `AndroidApp.tsx`, `src/host.ts`
 or `locales/app.yml` and commit the regenerated `assets/nsh/*` files.
 
-The M2 feature flag lives in Android: `BuildConfig.NSH_SHELL_DEFAULT`
-(default `true`; override with `-PnshShellDefault=false`) and the persisted
-`ShellPreference` switch between the NSH shell and the classic Compose UI
-(both directions available in their settings pages). See `docs/81` for the
-AAR provenance (official v0.10.0 `nsh-embed-android.zip`, SHA-256 recorded in
+Since 2026-12-17 NSH is the only Android UI: the legacy Compose UI,
+`ShellPreference`, `BuildConfig.NSH_SHELL_DEFAULT` / `-PnshShellDefault` and
+`shell.useLegacy` were removed. `MainActivity` always loads `NshView`; see
+`docs/86-android-ui-redesign.md` for the first-screen redesign, apple-design
+review, deletion list and verification evidence. See `docs/81` for the AAR
+provenance (official v0.10.0 `nsh-embed-android.zip`, SHA-256 recorded in
 `android/app/libs/README.md`), real-device evidence and the unverified list.
 
 ## What is real

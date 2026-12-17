@@ -18,13 +18,13 @@
 | `core/crates/audiolink-engine` | 编排层:引擎/会话/同步组/遥测/事件总线 |
 | `core/crates/audiolink-ffi` | UniFFI 导出供 Android(`bindgen` feature = 绑定生成器) |
 | `core/crates/audiolink-tools` | 开发 bins:`alp2-dump`、`latency-probe`、`self-loop`、`soak-runner` |
-| `nsh/` | **当前跨平台外壳**：Native Shell（NSH 0.10.0）工程（独立 Cargo workspace + 1.99.1 工具链，不在根 members 内）：`App.tsx`/`src/`/`theme.json`/`locales/`、`ext/audiolink-nsh-bridge`（Rust nshm 桥接真实 core）、`AndroidApp.tsx` + `android/app/src/main/assets/nsh`（Android 嵌入 bundle）、`tools/`（`nsh.ps1`/`package-windows.ps1`/`build-android-bundle.ps1`）；Apple 风格设计基线见 `docs/79` §6 与 `nsh/theme.json` |
+| `nsh/` | **当前跨平台外壳**：Native Shell（NSH 0.10.0）工程（独立 Cargo workspace + 1.99.1 工具链，不在根 members 内）：`App.tsx`/`src/`/`theme.json`/`locales/`、`ext/audiolink-nsh-bridge`（Rust nshm 桥接真实 core）、`AndroidApp.tsx` + `android/app/src/main/assets/nsh`（Android 嵌入 bundle）、`tools/`（`nsh.ps1`/`package-windows.ps1`/`build-android-bundle.ps1`）；Apple 风格设计基线见 `docs/79` §6、`docs/86`（Android 重设计）与 `nsh/theme.json` |
 | `desktop/` | **legacy / 过渡态**（旧 Tauri 2 + React 桌面壳，Fluent 2 外观，保留为回退与历史数据；不再新增功能）→ 见 `desktop/AGENTS.md` |
-| `android/` | **Android 宿主 + NSH 嵌入**（Kotlin Service/音频/UniFFI/自更新 + `NshView`；旧 Compose UI 仅作 legacy/回退界面，不再新增功能）→ 见 `android/AGENTS.md` |
+| `android/` | **Android 宿主 + NSH 唯一 UI**（Kotlin Service/音频/UniFFI/自更新 + `NshView`；旧 Compose UI 与回退开关已删除，见 `docs/86`）→ 见 `android/AGENTS.md` |
 | `tools/` | PowerShell 运维脚本(gradlew 包装、版本校验、打包、许可审计)→ 脚本清单见 `tools/AGENTS.md` |
 | `docs/` | 契约文档体系,`00-overview.md` 是文档地图 → 写作约定见 `docs/AGENTS.md` |
 
-依赖方向单向:`types → proto → audio/net/discovery/identity → engine → ffi → {desktop, android}`;`audio`/`net` 互不依赖。`nsh/ext/audiolink-nsh-bridge` 以 path 依赖 `core/crates/*`（不改根 workspace/Cargo.lock）；`nsh/` 外部壳当前替代 `desktop/` 发布，Android 保留 `android/` Kotlin 宿主 + `nsh.aar` 嵌入 NSH UI（M4 结论保持 UniFFI/JNA，见 `docs/83`、`docs/84`）。
+依赖方向单向:`types → proto → audio/net/discovery/identity → engine → ffi → {desktop, android}`;`audio`/`net` 互不依赖。`nsh/ext/audiolink-nsh-bridge` 以 path 依赖 `core/crates/*`（不改根 workspace/Cargo.lock）；`nsh/` 外部壳当前替代 `desktop/` 发布，Android 保留 `android/` Kotlin 宿主 + `nsh.aar` 嵌入 NSH UI（NSH 是 Android 唯一 UI，旧 Compose 已删除；M4 结论保持 UniFFI/JNA，见 `docs/83`、`docs/84`、`docs/86`）。
 
 ## 动手前
 

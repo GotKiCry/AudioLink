@@ -1,20 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!--
-      XML 主题仅用于窗口外壳（windowBackground / 系统栏）；实际配色由 Compose Material3
-      （ui/theme/Theme.kt）接管，两边不重复定义颜色。
+      XML 主题仅用于窗口外壳（windowBackground / 系统栏）；实际配色由嵌入的 NSH bundle
+      按 nsh/theme.json 的语义 token 在 NshView 里自绘（旧 Compose Material3 主题已随 UI 删除）。
 
       2026-09-18 对齐（承接 DESIGN.md §Shapes「Android 落点」与 §Colors）：
       1) 系统栏一律 **transparent + 不做对比度 scrim**。App 自己画到边（edge-to-edge），
-         底下的颜色只该来自 surfaceContainer / background —— 系统再叠一层 scrim 就会
+         底下的颜色只该来自界面 background —— 系统再叠一层 scrim 就会
          在屏幕边缘出现一条不属于本设计语言的颜色带。
-         （注意：这不是「屏幕底部浅灰横带」的成因 —— 那条横带查实为被屏幕底边裁切的
-          禁用态主按钮，见 ui/components/AlControls.kt 的 alButtonColors 注释。）
-      2) windowBackground 保持 transparent：Compose 的 Scaffold 会铺满整屏，
+      2) windowBackground 保持 transparent：界面自己铺满整屏，
          窗口底只在冷启动的第一帧可见，用透明比用一张写死的纯色更安全
          （写死纯色就会在另一种光照下闪一下相反的颜色）。
       3) parent 仍是 Light：它只影响**系统栏图标的默认深浅**与少数装饰默认值，
-         而这两个值已经由 MainActivity 的 enableEdgeToEdge(...) 按 App 主题显式接管。
+         而这两个值已经由 MainActivity 的 enableEdgeToEdge(...) 按系统深浅显式接管。
          换成 DayNight 会把 minSdk 26 上的行为交给厂商 ROM 决定，不如自己写明。
 
       enforce* 两个属性是 API 29 引入的：API 26–28 上 framework 不认识、直接忽略，

@@ -10,65 +10,38 @@ import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.gotkicry.audiolink.capture.CaptureSourceKind
-import com.gotkicry.audiolink.capture.MediaProjectionRequestActivity
-import com.gotkicry.audiolink.service.AudioLinkService
 import com.gotkicry.audiolink.shell.NshHostBridge
 import com.gotkicry.audiolink.shell.NshHostProtocol
-import com.gotkicry.audiolink.shell.ShellPreference
-import com.gotkicry.audiolink.ui.screens.AudioLinkRoot
-import com.gotkicry.audiolink.ui.theme.ThemeMode
-import com.gotkicry.audiolink.ui.theme.ThemePreference
 import com.longbridge.nsh.NshView
 
 /**
- * 单页信息架构（docs/08-ui-spec.md §3.1）：M1 落地「本机状态」这一半 ——
- * 服务启停 + 播放可观测项（低延迟是否生效 / 采样率 / 声道 / 缓冲帧数 / 欠载）；
- * 发送方向（连接电脑 + 推流，FR-17/§8）与发送源切换（FR-06/07）已接线，
- * 接收入口在前台扫描局域网主机，选中后直接走服务的连接流程（连上即开始接收）。
+ * Android 唯一入口 Activity：始终加载嵌入的 NSH 界面（`NshView` + `assets/nsh/bundle.nshc`）。
  *
- * 注意：Activity 只负责 UI。前台服务（AudioLinkService）由用户操作显式启动，
- * 不存在「必须先打开 App 才能工作」的隐式依赖；状态经 `AudioLinkService.state` 收流，
- * 所以"服务先起、UI 后开"也能立刻显示正确状态。
+ * 2026-12-17：旧 Compose UI 与 `ShellPreference` 回退/切换机制已删除（见 docs/86）。
+ * 界面本体只在 `nsh/AndroidApp.tsx`；它经 host v1 通道读写现有 [AudioLinkService]、
+ * 权限/MediaProjection 流程与自更新，不在 TSX 另起第二套引擎。
  *
- * 界面本体全部在 `ui/` 下：主题与设计 token 在 `ui/theme`，屏幕在 `ui/screens`，
- * 共享控件在 `ui/components`，文案在 `ui/i18n`。这里只剩"把用户动作转成服务请求"。
- *
- * M2：默认用 NSH 嵌入壳（[NshView] 加载 `assets/nsh/bundle.nshc`，经 host 通道调
- * [NshHostBridge]）。旧 Compose 界面完整保留为 feature flag 回退：盘上
- * [ShellPreference]（默认 = BuildConfig.NSH_SHELL_DEFAULT，可 `-PnshShellDefault=false` 构建）
- * 决定走哪条分支；NSH 设置页的「切换到经典界面」与旧 Compose 设置页的「切换到新版 NSH 界面」
- * 互相切换（写盘后 `recreate()`）。两条路径共享同一个 `AudioLinkService` 与权限/投影流程。
+ * 权限入口由 Activity 级 launcher 承接：host 命令回调来自 [NshHostBridge]，
+ * 不是 Composable 作用域。通知权限被拒不阻止前台服务启动；麦克风权限拿到后才切源；
+ * 系统内录严格按「先登记采集源并补 mediaProjection FGS 类型位，再拉起系统授权页」的顺序。
  */
 class MainActivity : ComponentActivity() {
 
     private var nshView: NshView? = null
     private var nshBridge: NshHostBridge? = null
 
-    /**
-     * NSH 分支用的运行时权限入口。legacy Compose 分支仍用 Composable 里的
-     * `rememberLauncherForActivityResult`（行为不变）；这里用 Activity 级 launcher 因为
-     * host 命令回调来自 [NshHostBridge]，不是 Composable 作用域。
-     */
-    private val nshNotificationPermissionLauncher = registerForActivityResult(
+    private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { _: Boolean -> }
 
-    private var nshRecordAudioPending: ((Boolean) -> Unit)? = null
-    private val nshRecordAudioPermissionLauncher = registerForActivityResult(
+    private var recordAudioPending: ((Boolean) -> Unit)? = null
+    private val recordAudioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted: Boolean ->
-        val pending = nshRecordAudioPending
-        nshRecordAudioPending = null
+        val pending = recordAudioPending
+        recordAudioPending = null
         pending?.invoke(granted)
     }
 
@@ -78,7 +51,7 @@ class MainActivity : ComponentActivity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            nshNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
@@ -90,39 +63,25 @@ class MainActivity : ComponentActivity() {
             onResult(true)
             return
         }
-        nshRecordAudioPending = onResult
-        nshRecordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        recordAudioPending = onResult
+        recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
     }
 
-    /** 系统深浅（NSH 壳跟随系统外观；旧 Compose 仍以 ThemePreference 为准）。 */
+    /** NSH 壳跟随系统深浅（不再有 App 内主题偏好/经典界面分支）。 */
     private fun isSystemDark(): Boolean =
         (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
-    /** 主题偏好 → 是否深色（`System` 时读系统 `uiMode`）。 */
-    private fun resolveDark(mode: ThemeMode): Boolean = when (mode) {
-        ThemeMode.Dark -> true
-        ThemeMode.Light -> false
-        ThemeMode.System -> isSystemDark()
-    }
-
-    /** 系统栏图标深浅跟随当前生效的界面：NSH 跟系统，旧 Compose 跟 App 主题偏好。 */
-    private fun resolveShellDark(): Boolean =
-        if (ShellPreference.isNshEnabled(this)) isSystemDark() else resolveDark(ThemePreference.read(this))
-
     /**
-     * 系统栏：**透明 + 不加 scrim + 图标深浅跟随 App 主题**。
+     * 系统栏：**透明 + 不加 scrim + 图标深浅跟随系统外观**。
      *
-     * 为什么不再用无参 `enableEdgeToEdge()`（2026-09-18）：
-     * 1. 无参调用给导航栏传的是 `SystemBarStyle.auto(DefaultLightScrim, DefaultDarkScrim)`
-     *    ——两个 scrim 都**不透明为 0**（浅色 `#E6FFFFFF`、深色 `#801B1B1B`），
-     *    会在导航栏区域叠一层不属于本设计语言的颜色。这里显式给 `TRANSPARENT`：
-     *    App 自己画到边，边缘的颜色只该来自界面本身（配 `res/values/themes.xml` 的同名声明）。
-     * 2. 无参调用判断深浅读的是**系统** `uiMode`，而本 App 允许在界面里强制浅/深
-     *    （[ThemePreference]）。系统浅色 + App 深色时，系统栏图标会按浅色画成深色图标，
-     *    压在深色界面上等于看不见。这里按 **App 的实际主题**决定图标深浅。
-     *
-     * `ThemeMode.System` 是唯一还读系统的地方 —— 那正是"跟随系统"的定义。
+     * 为什么不用无参 `enableEdgeToEdge()`（2026-09-18）：
+     * 1. 无参调用给导航栏传的是 `SystemBarStyle.auto(DefaultLightScrim, DefaultDarkScrim)`，
+     *    两个 scrim 都**不透明为 0**，会在导航栏区域叠一层不属于本设计语言的颜色；这里显式给
+     *    `TRANSPARENT`，App 自己画到边，边缘颜色只来自界面本身（配 `res/values/themes.xml`）。
+     * 2. 无参调用判断深浅读系统 `uiMode`；现在 NSH 界面与系统栏都跟随系统，不存在 App 内
+     *    强制浅/深导致的图标反色问题，但显式传 `dark` 仍保证首帧与 `onConfigurationChanged`
+     *    走同一条路径，不依赖 `auto` 的隐式时机。
      */
     private fun applySystemBars(dark: Boolean) {
         enableEdgeToEdge(
@@ -137,109 +96,19 @@ class MainActivity : ComponentActivity() {
      */
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        applySystemBars(resolveShellDark())
+        applySystemBars(isSystemDark())
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        applySystemBars(resolveShellDark())
-
-        if (ShellPreference.isNshEnabled(this)) {
-            startNshShell()
-            return
-        }
-
-        setContent {
-            val state by AudioLinkService.state.collectAsStateWithLifecycle()
-
-            // Android 13+ 通知权限：被拒**不影响**播放（前台服务照样能起来），
-            // 只是通知不可见 —— 与 ADR-012 的取舍一致，所以拒绝时不做任何降级动作。
-            val notificationPermissionLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.RequestPermission(),
-            ) { _: Boolean -> }
-
-            // 麦克风权限：**拿到之后才切源**。用户拒绝时什么都不做 —— 服务的发送源保持原值，
-            // 不制造「选了麦克风却没有权限、界面还显示正在采集」这种假状态。
-            var microphonePending by remember { mutableStateOf(false) }
-            val audioPermissionLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.RequestPermission(),
-            ) { granted: Boolean ->
-                if (granted && microphonePending) {
-                    AudioLinkService.setCaptureSource(this, CaptureSourceKind.Microphone)
-                }
-                microphonePending = false
-            }
-
-            AudioLinkRoot(
-                state = state,
-                onTogglePlayback = { enable ->
-                    if (enable) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                            PackageManager.PERMISSION_GRANTED
-                        ) {
-                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                        AudioLinkService.start(this)
-                    } else {
-                        AudioLinkService.stop(this)
-                    }
-                },
-                // 发送方向：三个动作分别对应内核的 connect / startSend / stopSend。
-                // 这里只把「用户点了什么」转成服务请求；能不能连、能不能发由 service 判定并回写状态。
-                // 连接会顺带把前台服务拉起来（真机评审 P0：用户不该先去找另一个按钮），
-                // 所以通知权限也在这一步问 —— 与「开始接收」那条路径同一套处理。
-                onConnect = { addr ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                        PackageManager.PERMISSION_GRANTED
-                    ) {
-                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    }
-                    AudioLinkService.connect(this, addr)
-                },
-                onStartSend = { AudioLinkService.startSend(this) },
-                onStopSend = { AudioLinkService.stopSend(this) },
-                // 发送源（FR-06/07）：三个分支各自把「还差什么前置」补齐再交给服务。
-                onSelectCapture = { source ->
-                    when (source) {
-                        null -> AudioLinkService.setCaptureSource(this, null)
-
-                        CaptureSourceKind.Microphone -> {
-                            val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
-                                PackageManager.PERMISSION_GRANTED
-                            if (granted) {
-                                AudioLinkService.setCaptureSource(this, CaptureSourceKind.Microphone)
-                            } else {
-                                microphonePending = true
-                                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
-                        }
-
-                        CaptureSourceKind.SystemLoopback -> {
-                            // 顺序不能反：先让服务登记「用户想要内录」并补上 mediaProjection 前台类型位
-                            // （Android 14+ 要求应用已处于该类型的**前台服务**中才拿得到投影），
-                            // 再拉起系统授权页；授权回执由 MediaProjectionRequestActivity 送回服务。
-                            AudioLinkService.setCaptureSource(this, CaptureSourceKind.SystemLoopback)
-                            startActivity(Intent(this, MediaProjectionRequestActivity::class.java))
-                        }
-                    }
-                },
-                // 界面里换了主题 → 系统栏图标的深浅要跟着换（Activity 不重建，onCreate 不会再跑）。
-                onThemeModeChanged = { mode -> applySystemBars(resolveDark(mode)) },
-                // 旧 Compose 设置页 → 切回 NSH 嵌入壳（写盘后重建 Activity）。
-                onUseNshShell = {
-                    ShellPreference.setNshEnabled(this, true)
-                    recreate()
-                },
-            )
-        }
+        applySystemBars(isSystemDark())
+        startNshShell()
     }
 
     /**
-     * M2：启动 NSH 嵌入壳。直接 `setContentView(NshView)` 而不是 Compose `AndroidView`：
-     * 让 NshView 自己接收 window insets（edge-to-edge 下安全区/键盘）、自己处理返回键与
-     * 原生视图树，不经过 Compose 的 insets 消费或重组生命周期；旧 Compose 分支原样保留。
+     * 启动 NSH 嵌入壳。直接 `setContentView(NshView)`：让 NshView 自己接收 window insets
+     * （edge-to-edge 下安全区/键盘）、自己处理返回键与原生视图树，不经过 Compose 的 insets
+     * 消费或重组生命周期。
      */
     private fun startNshShell() {
         val view = NshView(this)
@@ -256,14 +125,9 @@ class MainActivity : ComponentActivity() {
         setContentView(view)
         view.handleNotificationIntent(intent)
         if (!view.loadAssetBundle("nsh")) {
-            // 资源缺失/损坏时退回旧 Compose 界面而不是留白屏；写盘后重建。
-            Log.e(TAG, "nsh bundle assets/nsh/bundle.nshc could not be loaded; falling back to classic UI")
-            ShellPreference.setNshEnabled(this, false)
-            nshBridge?.close()
-            nshBridge = null
-            nshView = null
-            view.destroy()
-            recreate()
+            // 旧 Compose 回退已删除：资源缺失/损坏时只记录真实错误，不写盘/不重建/不伪装成功。
+            // 正常构建由 nsh/tools/build-android-bundle.ps1 保证 assets/nsh/bundle.nshc 存在。
+            Log.e(TAG, "nsh bundle assets/nsh/bundle.nshc could not be loaded")
         }
     }
 

@@ -1,5 +1,7 @@
 # 81 · Native Shell（NSH）迁移 M2：Android 嵌入 NshView 与宿主通道
 
+> **2026-12-17 后续更新（历史事实保留）**：M2 记录的 `ShellPreference` 回退、`BuildConfig.NSH_SHELL_DEFAULT`、`shell.useLegacy` 与旧 Compose UI 已在同日删除，NSH 成为 Android 唯一 UI；host v1 通道其余命令与 `host.shell: "nsh"` 只读字段保留。详见 [`docs/86-android-ui-redesign.md`](86-android-ui-redesign.md)。
+>
 > 日期：2026-12-17　|　状态：M2（嵌入壳 + host v1 通道 + 真机验证）　|　范围：`android/`、`nsh/` 与本文；不改 `core/` 协议与 `desktop/`，不改根 `Cargo.toml`/`rust-toolchain.toml`/`.cargo/config.toml` 与现有 CI
 > 关联：M0 见 [`79-nsh-migration-m0.md`](79-nsh-migration-m0.md)；M1 见 [`80-nsh-migration-m1.md`](80-nsh-migration-m1.md)；原始真机证据在 `target/evidence/nsh-m2/`（按 `docs/AGENTS.md` 不入库）
 

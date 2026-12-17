@@ -286,9 +286,9 @@ m.settings:
   en: Settings
   zh-CN: 设置
 
-m.back:
-  en: Back
-  zh-CN: 返回
+m.receive_subtitle:
+  en: Receive audio over the local network
+  zh-CN: 局域网音频接收
 
 m.bridge_connecting:
   en: Connecting to Android host…
@@ -478,13 +478,17 @@ m.incompatible:
   en: Incompatible
   zh-CN: 协议不兼容
 
-m.manual_title:
-  en: Connect by address
-  zh-CN: 手动连接主机
+m.connect_title:
+  en: Connect another device
+  zh-CN: 连接其他设备
+
+m.address_label:
+  en: Host address
+  zh-CN: 主机地址
 
 m.addr_placeholder:
-  en: Host address, e.g. 192.168.1.5
-  zh-CN: 主机地址，例如 192.168.1.5
+  en: 192.168.1.5
+  zh-CN: 192.168.1.5
 
 m.connect_host:
   en: Connect host
@@ -493,6 +497,10 @@ m.connect_host:
 m.connecting:
   en: Connecting…
   zh-CN: 连接中…
+
+m.discovered_more_title:
+  en: More discovered devices
+  zh-CN: 更多发现的设备
 
 m.send_title:
   en: Send
@@ -594,6 +602,22 @@ m.sender_sending:
   en: Streaming
   zh-CN: 发送中
 
+m.sender_gate_connect:
+  en: Connect to a host and choose an audio source to start streaming.
+  zh-CN: 连接主机并选择发送源后即可开始推流。
+
+m.sender_gate_capture:
+  en: Choose an audio source to start streaming.
+  zh-CN: 选择发送源后即可开始推流。
+
+m.sender_gate_stopping:
+  en: Stopping capture…
+  zh-CN: 正在停止采集…
+
+m.sender_gate_engine:
+  en: Waiting for the audio engine to start…
+  zh-CN: 等待音频引擎启动…
+
 m.telemetry_title:
   en: Telemetry
   zh-CN: 遥测
@@ -670,6 +694,10 @@ m.settings_title:
   en: Settings
   zh-CN: 设置
 
+m.settings_subtitle:
+  en: Low latency, updates, and about
+  zh-CN: 低延迟、软件更新与关于
+
 m.settings_about:
   en: About
   zh-CN: 关于
@@ -683,8 +711,8 @@ m.bridge_protocol:
   zh-CN: 宿主通道协议
 
 m.bridge_protocol_value:
-  en: "v%{api} · shell %{shell}"
-  zh-CN: "v%{api} · 外壳 %{shell}"
+  en: "v%{api}"
+  zh-CN: "v%{api}"
 
 m.low_latency_setting:
   en: Low latency mode
@@ -701,18 +729,6 @@ m.low_latency_setting_on:
 m.low_latency_setting_off:
   en: "Off"
   zh-CN: "已关闭"
-
-m.shell_title:
-  en: Interface shell
-  zh-CN: 界面外壳
-
-m.shell_hint:
-  en: You are using the NSH interface embedded in the Android host. Switch to the classic Compose UI for diagnostics and full settings; the app recreates on switch. Foreground services and audio keep running.
-  zh-CN: 当前为嵌入 Android 宿主的 NSH 界面。切换到经典 Compose 界面可访问诊断与完整设置，切换时应用会重建；前台服务与音频不受影响。
-
-m.use_legacy:
-  en: Switch to classic UI
-  zh-CN: 切换到经典界面
 
 m.update_title:
   en: Software update

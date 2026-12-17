@@ -54,8 +54,8 @@
         android:theme="@style/Theme.AudioLink">
 
         <!-- M2：configChanges 扩到 NSH 文档建议的集合，旋转/字号/深浅/密度/语言时
-             不重建 Activity，NshView 自己跟随尺寸与主题并保留界面状态；旧 Compose
-             本就依赖此声明避免重建（曾只列四项）。windowSoftInputMode=adjustResize
+             不重建 Activity，NshView 自己跟随尺寸与主题并保留界面状态（旧 Compose
+             已删除，MainActivity 只加载 NshView）。windowSoftInputMode=adjustResize
              让 NshView 自己把输入框滚出键盘（文档明确不要用 adjustPan）。 -->
         <activity
             android:name=".MainActivity"

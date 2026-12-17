@@ -43,7 +43,6 @@ object NshHostProtocol {
     const val CMD_UPDATE_DOWNLOAD = "update.download"
     const val CMD_UPDATE_INSTALL = "update.install"
     const val CMD_DISCOVERY_REFRESH = "discovery.refresh"
-    const val CMD_SHELL_USE_LEGACY = "shell.useLegacy"
 
     /** 本地静音/增益上限（与 AudioLinkService 的慢路径 clamp 同值；协议层先拒绝越界）。 */
     const val LOCAL_GAIN_MAX_PERMILLE = 2000
@@ -158,7 +157,6 @@ object NshHostProtocol {
             CMD_UPDATE_DOWNLOAD,
             CMD_UPDATE_INSTALL,
             CMD_DISCOVERY_REFRESH,
-            CMD_SHELL_USE_LEGACY,
             -> CommandParse.Valid(name, map)
 
             CMD_SENDER_CONNECT -> {

@@ -1,5 +1,7 @@
 # 84 · Native Shell（NSH）迁移 M5：迁移收尾（设计/文档收口、许可合规、已知缺陷修复）
 
+> **2026-12-17 后续更新（历史事实保留）**：本文记录“旧 Android Compose UI 未物理删除”是 M5 当时状态；随后按 Owner 要求已完成 Android NSH 首屏重设计并删除旧 Compose UI/回退开关（`android/.../ui/`、`ShellPreference`、`NSH_SHELL_DEFAULT`、`shell.useLegacy`），NSH 为 Android 唯一 UI。详见 [`docs/86-android-ui-redesign.md`](86-android-ui-redesign.md)。
+>
 > 日期：2026-12-17　|　状态：M5 收尾完成（可安全落地项已交付；外部条件项明确列为 Owner 待办）　|　范围：`docs/`、`DESIGN.md`、`AGENTS.md`、`README.md`、`CONTRIBUTING.md`、`docs/design/README.md`、`docs/compliance/`、`nsh/`（桥接启动清理 + 打包脚本 + README + Cargo license 字段）、`tools/license-audit.ps1`、`android/app/libs/README.md`、`android/app/src/main/assets/THIRD-PARTY-NOTICES.md`、`desktop/AGENTS.md`、`android/AGENTS.md`、`docs/manual/*`；**不改 `core/` 协议/wire schema/golden vectors、不改 ALP/2、不改 `desktop/` 与 `android/` 源码/Service/FFI 契约、不提交密钥/keystore**
 > 关联：M0 [`79-nsh-migration-m0.md`](79-nsh-migration-m0.md)、M1 [`80-nsh-migration-m1.md`](80-nsh-migration-m1.md)、M2 [`81-nsh-migration-m2.md`](81-nsh-migration-m2.md)、M3 [`82-nsh-migration-m3.md`](82-nsh-migration-m3.md)、M4 [`83-nsh-migration-m4.md`](83-nsh-migration-m4.md)；原始证据在 `target/evidence/nsh-m5/`（gitignored，按 `docs/AGENTS.md` 不入库）
 

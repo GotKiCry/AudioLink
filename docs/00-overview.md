@@ -2,7 +2,7 @@
 
 > 本文是入口文档：先读它，再按需深入。最后更新：**2026-09-11**（需求对齐完成，等待开发）
 >
-> **当前实现补充（2026-12-17，NSH 迁移 M0–M5）**：下文的 Tauri/Compose 双端描述是 2026-09 的历史方案。当前跨平台外壳为 **NSH（Native Shell 0.10.0）+ Apple 风格设计基线**：Windows 为 `nsh/`（真实 Rust core + `nsh/ext/audiolink-nsh-bridge`），Android 为 `android/` Kotlin 宿主 + `nsh.aar`/`NshView` 嵌入 `nsh/AndroidApp.tsx`；旧 `desktop/`（Tauri）与旧 Android Compose UI 保留为 legacy/回退界面。协议/内核不变（ALP/2、QUIC 58290、UDP 发现 58280、UniFFI/JNA 边界按 M4 保持）。详见 [`docs/79`](79-nsh-migration-m0.md)–[`docs/84`](84-nsh-migration-m5.md)、根 `AGENTS.md` 与 `DESIGN.md`。
+> **当前实现补充（2026-12-17，NSH 迁移 M0–M5 + Android 重设计）**：下文的 Tauri/Compose 双端描述是 2026-09 的历史方案。当前跨平台外壳为 **NSH（Native Shell 0.10.0）+ Apple 风格设计基线**：Windows 为 `nsh/`（真实 Rust core + `nsh/ext/audiolink-nsh-bridge`），Android 为 `android/` Kotlin 宿主 + `nsh.aar`/`NshView` 嵌入 `nsh/AndroidApp.tsx`；**Android 旧 Compose UI 与回退开关已删除，NSH 是 Android 唯一 UI**（首屏连接优先，见 [`docs/86`](86-android-ui-redesign.md)）。旧 `desktop/`（Tauri）保留为 legacy/回退界面。协议/内核不变（ALP/2、QUIC 58290、UDP 发现 58280、UniFFI/JNA 边界按 M4 保持）。详见 [`docs/79`](79-nsh-migration-m0.md)–[`docs/86`](86-android-ui-redesign.md)、根 `AGENTS.md` 与 `DESIGN.md`。
 
 ---
 

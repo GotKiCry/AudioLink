@@ -1,5 +1,7 @@
 # 低延迟模式热切换：切换即自动重启引擎（2026-12-17）
 
+> **2026-12-17 后续更新（历史事实保留）**：本文 Android 一节提到的旧 Compose `UiStrings.kt` / `SettingsScreen` 已随旧 Compose UI 删除；低延迟热切换行为、`AudioLinkService.setLowLatency`、`NshHostBridge` 命令与 NSH 最新文案（“切换后自动重启音频引擎立即生效，当前发送/接收会短暂中断。”）全部保留，NSH 是 Android 唯一 UI。详见 [`docs/86-android-ui-redesign.md`](86-android-ui-redesign.md)。
+
 实现并验证了「低延迟模式」开关从“只写偏好、下次启动引擎生效”改为**切换后自动重启音频引擎/内核，立即以新帧长生效**（不重启整个应用）。旧文档 `docs/81-nsh-migration-m2.md`、`docs/82-nsh-migration-m3.md` 中“下次启动引擎生效”的描述是当时的历史事实，由本文档更新现行行为。
 
 ## 背景与目标

@@ -1,5 +1,8 @@
-import { expect, open, test } from "nsh/test";
+import { expect, open, test, type App } from "nsh/test";
 import type { HostSnapshot } from "./src/host";
+
+const VIEWPORT_WIDTH = 390;
+const VIEWPORT_HEIGHT = 844;
 
 function makeState(overrides: Partial<HostSnapshot> = {}): HostSnapshot {
   return {
@@ -81,13 +84,163 @@ function makeState(overrides: Partial<HostSnapshot> = {}): HostSnapshot {
   };
 }
 
+function withDiscoveredHost(base: HostSnapshot): HostSnapshot {
+  return {
+    ...base,
+    engine: { ...base.engine, running: true },
+    discovery: {
+      hosts: [{ id: "HOST0001", name: "书房电脑", addr: "192.168.3.10:58290", compatible: true }],
+      failed: false,
+      scanning: false,
+    },
+  };
+}
+
+/** Asserts a control is laid out inside the first screen without scrolling. */
+function expectFirstScreen(
+  app: App,
+  selector: string,
+  minHeight = 44,
+  viewportHeight = VIEWPORT_HEIGHT,
+) {
+  const box = app.layout(selector);
+  expect(box).not.toBeNull();
+  expect(box!.hidden).toBe(false);
+  expect(box!.clipped).toBe(false);
+  expect(box!.y).toBeGreaterThanOrEqual(0);
+  expect(box!.height).toBeGreaterThanOrEqual(minHeight);
+  expect(box!.width).toBeGreaterThanOrEqual(44);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(viewportHeight);
+  const tabBar = app.layout("id:tab-bar");
+  expect(tabBar).not.toBeNull();
+  expect(box!.y + box!.height).toBeLessThanOrEqual(tabBar!.y);
+}
+
+test("receive first screen shows address, connect, discovered host and primary action without scrolling", async () => {
+  const state = withDiscoveredHost(makeState());
+  const commands: { cmd: string; args: Record<string, unknown> }[] = [];
+  const app = await open("./AndroidApp.tsx", {
+    platform: "android",
+    width: VIEWPORT_WIDTH,
+    height: VIEWPORT_HEIGHT,
+    locale: "zh-CN",
+    host: {
+      handlers: {
+        "audiolink.v1.state": () => ({ ok: true, api: 1, state }),
+        "audiolink.v1.command": (data: unknown) => {
+          const map = data as Record<string, unknown>;
+          commands.push({ cmd: String(map.cmd), args: map });
+          return { ok: true, api: 1, result: { accepted: true, command: map.cmd, message: "" } };
+        },
+      },
+    },
+  });
+
+  await app.waitFor("text:连接其他设备");
+  await app.waitFor("text:书房电脑");
+  expect(app.texts()).toContain("192.168.3.10:58290");
+  expect(app.texts()).toContain("开始接收");
+  expect(app.texts()).toContain("前台服务未启动");
+
+  // The whole connect entry and the receive main action fit the first screen
+  // at 390×844 with no scroll: address input, connect button, discovered host
+  // row/button, status row and primary action.
+  expectFirstScreen(app, "id:host-address-input", 44);
+  expectFirstScreen(app, "id:connect-host-button", 44);
+  expectFirstScreen(app, "id:discovered-host-HOST0001", 44);
+  expectFirstScreen(app, "id:discover-connect-HOST0001", 44);
+  expectFirstScreen(app, "id:receive-primary-action", 48);
+  const status = app.layout("id:receive-status");
+  expect(status).not.toBeNull();
+  expect(status!.clipped).toBe(false);
+  expect(status!.y + status!.height).toBeLessThanOrEqual(app.layout("id:receive-primary-action")!.y);
+
+  // The connect entry is ordered before the secondary audio/metrics area.
+  const input = app.layout("id:host-address-input")!;
+  const connect = app.layout("id:connect-host-button")!;
+  const primary = app.layout("id:receive-primary-action")!;
+  expect(input.y).toBeLessThan(primary.y);
+  expect(connect.y).toBeLessThan(primary.y);
+
+  // Discovered hosts are directly connectable from the first screen.
+  await app.press("id:discover-connect-HOST0001");
+  await app.wait(50);
+  expect(commands.find((c) => c.cmd === "sender.connect")?.args.addr).toBe(
+    "192.168.3.10:58290",
+  );
+});
+
+test("receive first screen controls are usable by touch target size and accessibility roles", async () => {
+  const state = withDiscoveredHost(makeState());
+  const app = await open("./AndroidApp.tsx", {
+    platform: "android",
+    width: VIEWPORT_WIDTH,
+    height: VIEWPORT_HEIGHT,
+    locale: "zh-CN",
+    host: {
+      handlers: {
+        "audiolink.v1.state": () => ({ ok: true, api: 1, state }),
+        "audiolink.v1.command": () => ({ ok: true, api: 1, result: {} }),
+      },
+    },
+  });
+  await app.waitFor("text:连接其他设备");
+
+  const primary = app.layout("id:receive-primary-action")!;
+  expect(primary.height).toBeGreaterThanOrEqual(48);
+  expect(primary.width).toBeGreaterThanOrEqual(44);
+  const input = app.accessibility("id:host-address-input");
+  expect(input).not.toBeNull();
+  expect(input!.label).toBe("主机地址");
+  const tabs = app.accessibility("id:tab-bar");
+  expect(tabs).not.toBeNull();
+  expect(tabs!.role).toBe("tablist");
+  expect(tabs!.children.length).toBe(3);
+  expect(tabs!.children.map((child) => child.name)).toEqual(["接收", "发送", "设置"]);
+  const selected = tabs!.children.find((child) => child.selected);
+  expect(selected?.name).toBe("接收");
+});
+
+test("compact 360×780 phone keeps the connect entry and send controls on the first screen", async () => {
+  const base = withDiscoveredHost(makeState());
+  const state = makeState({
+    ...base,
+    capture: { ...base.capture, selection: "systemLoopback", state: "AwaitingPermission" },
+  });
+  const app = await open("./AndroidApp.tsx", {
+    platform: "android",
+    width: 360,
+    height: 780,
+    locale: "zh-CN",
+    host: {
+      handlers: {
+        "audiolink.v1.state": () => ({ ok: true, api: 1, state }),
+        "audiolink.v1.command": () => ({ ok: true, api: 1, result: {} }),
+      },
+    },
+  });
+  await app.waitFor("text:连接其他设备");
+  expectFirstScreen(app, "id:host-address-input", 44, 780);
+  expectFirstScreen(app, "id:connect-host-button", 44, 780);
+  expectFirstScreen(app, "id:discover-connect-HOST0001", 44, 780);
+  expectFirstScreen(app, "id:receive-primary-action", 48, 780);
+
+  await app.press("id:tab-send");
+  await app.waitFor("text:发送源");
+  expectFirstScreen(app, "id:host-address-input", 44, 780);
+  expectFirstScreen(app, "id:connect-host-button", 44, 780);
+  expectFirstScreen(app, "id:send-primary-action", 48, 780);
+  expectFirstScreen(app, "id:capture-loopback", 44, 780);
+  expect(app.texts()).toContain("系统内录 · 等待授权");
+});
+
 test("embedded Android shell renders real host state and drives service commands", async () => {
   let state = makeState();
   const commands: { cmd: string; args: Record<string, unknown> }[] = [];
   const app = await open("./AndroidApp.tsx", {
     platform: "android",
-    width: 390,
-    height: 1800,
+    width: VIEWPORT_WIDTH,
+    height: VIEWPORT_HEIGHT,
     locale: "zh-CN",
     host: {
       handlers: {
@@ -125,26 +278,27 @@ test("embedded Android shell renders real host state and drives service commands
   expect(app.texts()).toContain("引擎未启动");
   expect(app.texts()).toContain("尚未连接设备");
 
-  await app.press("text:开始接收");
+  await app.press("id:receive-primary-action");
   await app.waitFor("text:正在监听 · 等待主机连接");
   expect(app.texts()).toContain("PJZ110 · ABCD1234");
   expect(app.texts()).toContain("停止接收");
+  expect(app.texts().filter((text) => text === "前台服务未启动").length).toBe(0);
   expect(app.texts()).toContain("48000 Hz");
   expect(app.texts()).toContain("960 帧");
   expect(commands.map((c) => c.cmd)).toContain("service.start");
 
-  await app.press("text:停止接收");
+  await app.press("id:receive-primary-action");
   await app.waitFor("text:前台服务未启动");
   expect(commands.map((c) => c.cmd)).toContain("service.stop");
 });
 
-test("send tab exposes capture source, connect and stream commands", async () => {
-  let state = makeState();
+test("send first screen exposes connect, capture source and stream primary action without scrolling", async () => {
+  let state = withDiscoveredHost(makeState());
   const commands: { cmd: string; args: Record<string, unknown> }[] = [];
   const app = await open("./AndroidApp.tsx", {
     platform: "android",
-    width: 390,
-    height: 1800,
+    width: VIEWPORT_WIDTH,
+    height: VIEWPORT_HEIGHT,
     locale: "zh-CN",
     host: {
       handlers: {
@@ -205,20 +359,28 @@ test("send tab exposes capture source, connect and stream commands", async () =>
   });
 
   await app.waitFor("text:开始接收");
-  await app.press("text:发送");
+  await app.press("id:tab-send");
   await app.waitFor("text:发送源");
   expect(app.texts()).toContain("未连接主机");
 
-  await app.press("text:系统内录");
+  expectFirstScreen(app, "id:host-address-input", 44);
+  expectFirstScreen(app, "id:connect-host-button", 44);
+  expectFirstScreen(app, "id:discover-connect-HOST0001", 44);
+  expectFirstScreen(app, "id:send-primary-action", 48);
+  expectFirstScreen(app, "id:capture-off", 44);
+  expectFirstScreen(app, "id:capture-microphone", 44);
+  expectFirstScreen(app, "id:capture-loopback", 44);
+
+  await app.press("id:capture-loopback");
   await app.waitFor("text:系统内录 · 等待授权");
   expect(commands.find((c) => c.cmd === "capture.select")?.args.source).toBe("systemLoopback");
 
   await app.type("id:host-address-input", "192.168.1.5");
-  await app.press("text:连接主机");
+  await app.press("id:connect-host-button");
   await app.waitFor("text:已连接 · 未推流");
   expect(commands.find((c) => c.cmd === "sender.connect")?.args.addr).toBe("192.168.1.5");
 
-  await app.press("text:开始推流");
+  await app.press("id:send-primary-action");
   await app.waitFor("text:停止推流");
   await app.waitFor("text:发送中");
   expect(commands.map((c) => c.cmd)).toContain("sender.startSend");
@@ -227,8 +389,8 @@ test("send tab exposes capture source, connect and stream commands", async () =>
 test("bridge errors are shown explicitly instead of mock data", async () => {
   const app = await open("./AndroidApp.tsx", {
     platform: "android",
-    width: 390,
-    height: 844,
+    width: VIEWPORT_WIDTH,
+    height: VIEWPORT_HEIGHT,
     locale: "zh-CN",
     host: {
       handlers: {
@@ -248,8 +410,8 @@ test("bridge errors are shown explicitly instead of mock data", async () => {
 test("api mismatch reports a version error", async () => {
   const app = await open("./AndroidApp.tsx", {
     platform: "android",
-    width: 390,
-    height: 844,
+    width: VIEWPORT_WIDTH,
+    height: VIEWPORT_HEIGHT,
     locale: "zh-CN",
     host: {
       handlers: {
@@ -261,13 +423,13 @@ test("api mismatch reports a version error", async () => {
   await app.waitFor("text:宿主通道协议版本不匹配");
 });
 
-test("settings page switches shell and toggles low latency preference", async () => {
+test("settings tab toggles low latency and checks updates without any legacy shell switch", async () => {
   let state = makeState();
   const commands: string[] = [];
   const app = await open("./AndroidApp.tsx", {
     platform: "android",
-    width: 390,
-    height: 844,
+    width: VIEWPORT_WIDTH,
+    height: VIEWPORT_HEIGHT,
     locale: "zh-CN",
     host: {
       handlers: {
@@ -293,11 +455,13 @@ test("settings page switches shell and toggles low latency preference", async ()
   });
 
   await app.waitFor("text:设置");
-  await app.press("text:设置");
+  await app.press("id:tab-settings");
   await app.waitFor("text:切换后自动重启音频引擎立即生效，当前发送/接收会短暂中断。");
   expect(app.texts()).toContain("低延迟模式");
-  expect(app.texts()).toContain("界面外壳");
   expect(app.texts()).toContain("1.0.2-alpha.2 · debug");
+  expect(app.texts()).not.toContain("界面外壳");
+  expect(app.texts()).not.toContain("切换到经典界面");
+  expect(app.texts()).not.toContain("当前为嵌入 Android 宿主的 NSH 界面。切换到经典 Compose 界面可访问诊断与完整设置，切换时应用会重建；前台服务与音频不受影响。");
 
   await app.press("text:已关闭");
   await app.waitFor("text:已开启");
@@ -306,9 +470,38 @@ test("settings page switches shell and toggles low latency preference", async ()
   await app.press("text:检查更新");
   await app.waitFor("text:已是最新版本（1.0.2-alpha.2）");
   expect(commands).toContain("update.check");
+  expect(commands).not.toContain("shell.useLegacy");
 
-  await app.press("text:切换到经典界面");
-  // Command is dispatched; the host recreates the activity in the real app.
-  await app.wait(50);
-  expect(commands).toContain("shell.useLegacy");
+  // The settings tab keeps the tab bar visible for direct navigation.
+  const tabBar = app.layout("id:tab-bar");
+  expect(tabBar).not.toBeNull();
+  expect(tabBar!.clipped).toBe(false);
+  await app.press("id:tab-receive");
+  await app.waitFor("text:开始接收");
+});
+
+test("dark appearance switches semantic tokens with the system scheme", async () => {
+  const state = makeState();
+  const app = await open("./AndroidApp.tsx", {
+    platform: "android",
+    width: VIEWPORT_WIDTH,
+    height: VIEWPORT_HEIGHT,
+    locale: "zh-CN",
+    colorScheme: "light",
+    host: {
+      handlers: {
+        "audiolink.v1.state": () => ({ ok: true, api: 1, state }),
+        "audiolink.v1.command": () => ({ ok: true, api: 1, result: {} }),
+      },
+    },
+  });
+  await app.waitFor("text:连接其他设备");
+  const light = app.viewStyle("id:receive-primary-action");
+  expect(light).not.toBeNull();
+  expect(light!.backgroundColor?.toLowerCase()).toBe("#0071ecff");
+
+  await app.setColorScheme("dark");
+  const dark = app.viewStyle("id:receive-primary-action");
+  expect(dark).not.toBeNull();
+  expect(dark!.backgroundColor?.toLowerCase()).toBe("#0974dfff");
 });

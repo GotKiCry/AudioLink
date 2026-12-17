@@ -1,4 +1,4 @@
-import { Button, Input } from "nsh/base";
+import { Button, Input, Toggle, ToggleGroup } from "nsh/base";
 import { Scroll, Text, View, computed, cleanup, effect, mount, signal } from "nsh";
 import { BackHandler } from "nsh/mobile";
 import { t } from "nsh/i18n";
@@ -23,15 +23,14 @@ import {
 } from "./src/host";
 import { SignalRibbon } from "./src/ui/SignalRibbon";
 
-type Tab = "receive" | "send";
-type Screen = "main" | "settings";
+type Tab = "receive" | "send" | "settings";
 
 const primaryButton =
-  "items-center justify-center rounded-(--radius-control) bg-primary active:bg-primary/90 hover:bg-primary/95 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+  "rounded-(--radius-control) bg-primary active:bg-primary/90 hover:bg-primary/95 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 const secondaryButton =
   "items-center justify-center rounded-(--radius-control) bg-secondary active:opacity-80 hover:opacity-95 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 const rowButton =
-  "h-11 flex-row items-center justify-center px-3 rounded-(--radius-control) bg-secondary active:opacity-80 hover:opacity-95 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+  "h-12 flex-row items-center justify-center px-4 rounded-(--radius-control) bg-secondary active:opacity-80 hover:opacity-95 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 const card = "rounded-(--radius-card) bg-card px-4 py-3 gap-2";
 
 type CommandRunner = (cmd: string, args?: Record<string, unknown>) => void;
@@ -84,9 +83,14 @@ function captureSourceLabel(selection: string): string {
   }
 }
 
-function StatusRow(props: { text: string; live: boolean; error: boolean }) {
+function StatusRow(props: {
+  text: string;
+  live: boolean;
+  error: boolean;
+  testID?: string;
+}) {
   return (
-    <View class="flex-row items-center gap-2">
+    <View testID={props.testID} class="flex-row items-center gap-2">
       <View
         class="size-2 rounded-full"
         classList={{
@@ -113,7 +117,7 @@ function StatusRow(props: { text: string; live: boolean; error: boolean }) {
 function ErrorBlock(props: { errors: string[] }) {
   return (
     <If when={props.errors.length > 0}>
-      <View class={`${card} border border-danger`}>
+      <View class={`${card} border border-danger`} testID="error-block">
         <Text class="text-danger font-semibold" style={type("footnote")}>
           {t("m.error_title")}
         </Text>
@@ -132,7 +136,7 @@ function ErrorBlock(props: { errors: string[] }) {
 function NoticeBlock(props: { notices: string[] }) {
   return (
     <If when={props.notices.length > 0}>
-      <View class={`${card} gap-1`}>
+      <View class={`${card} gap-1`} testID="notice-block">
         <Each of={props.notices} key={(message) => message}>
           {(message) => (
             <Text class="text-muted-foreground" style={type("footnote")}>
@@ -150,7 +154,7 @@ function MetricGrid(props: { items: { id: string; label: string; value: string }
     <View class="grid grid-cols-2 gap-px overflow-hidden rounded-(--radius-card) bg-border">
       <Each of={props.items} key={(item) => item.id}>
         {(item) => (
-          <View class="bg-card gap-1 p-4">
+          <View class="bg-card gap-1 px-4 py-3">
             <Text class="text-muted-foreground" style={type("footnote")}>
               {item().label}
             </Text>
@@ -240,7 +244,7 @@ function DeviceList(props: {
         <View class="overflow-hidden rounded-(--radius-card) bg-card">
           <Each of={props.peers} key={(peer) => peer.idHex || peer.idShort}>
             {(peer) => (
-              <View class="gap-2 border-b border-border px-4 py-3 last:border-b-0">
+              <View class="gap-2 border-t border-border px-4 py-3 first:border-t-0">
                 <View class="flex-row items-center gap-2">
                   <View
                     class="size-2 rounded-full"
@@ -259,7 +263,7 @@ function DeviceList(props: {
                     </Text>
                   </View>
                 </View>
-                <Text class="text-muted-foreground" style={type("footnote")}>
+                <Text class="text-muted-foreground tabular-nums" style={type("footnote")}>
                   {`${t("m.metric_bitrate")} ${kbpsFromBps(peer().bitrateBps)} · ${t("m.metric_rtt")} ${msFromUs(peer().rttUs)} · ${t("m.metric_loss")} ${percentFromX100(peer().lossPctX100)}`}
                 </Text>
                 <View class="flex-row gap-2">
@@ -270,7 +274,7 @@ function DeviceList(props: {
                     disabled={props.busy || peer().idHex.length === 0}
                     class={`${rowButton} flex-1`}
                   >
-                    <Text class="text-secondary-foreground" style={type("footnote")}>
+                    <Text class="text-secondary-foreground font-semibold" style={type("callout")}>
                       {peer().localGainPermille === 0 ? t("m.unmute") : t("m.mute")}
                     </Text>
                   </Button>
@@ -281,7 +285,7 @@ function DeviceList(props: {
                     disabled={props.busy || peer().idHex.length === 0}
                     class={`${rowButton} flex-1`}
                   >
-                    <Text class="text-secondary-foreground" style={type("footnote")}>
+                    <Text class="text-secondary-foreground font-semibold" style={type("callout")}>
                       {t("m.disconnect")}
                     </Text>
                   </Button>
@@ -295,38 +299,128 @@ function DeviceList(props: {
   );
 }
 
-function DiscoveredList(props: {
+function HostRow(props: {
+  host: DiscoveredHost;
+  connected: boolean;
+  connectable: boolean;
+  onConnect: () => void;
+}) {
+  return (
+    <View
+      testID={`discovered-host-${props.host.id || props.host.addr}`}
+      class="flex-row items-center gap-3 border-t border-border pt-2"
+    >
+      <View class="flex-1 min-w-0 gap-0.5">
+        <Text class="text-foreground font-semibold" style={type("body")}>
+          {props.host.name || props.host.id}
+        </Text>
+        <Text class="text-muted-foreground" style={type("footnote")}>
+          {props.host.compatible
+            ? props.host.addr
+            : `${props.host.addr} · ${t("m.incompatible")}`}
+        </Text>
+      </View>
+      <Button
+        testID={`discover-connect-${props.host.id || props.host.addr}`}
+        accessibilityLabel={`${t("m.connect")} ${props.host.name || props.host.addr}`}
+        onPress={props.onConnect}
+        disabled={!props.connectable}
+        class={`${rowButton} shrink-0 px-4`}
+      >
+        <Text
+          classList={{
+            "text-secondary-foreground font-semibold": props.connectable,
+            "text-muted-foreground font-semibold": !props.connectable,
+          }}
+          style={type("callout")}
+        >
+          {props.connected ? t("m.connected") : t("m.connect")}
+        </Text>
+      </Button>
+    </View>
+  );
+}
+
+function ConnectCard(props: {
+  address: string;
+  busy: boolean;
+  connecting: boolean;
   hosts: DiscoveredHost[];
   connectedIds: string[];
   failed: boolean;
   scanning: boolean;
-  connecting: boolean;
-  busy: boolean;
+  onAddressChange: (value: string) => void;
   onCommand: CommandRunner;
 }) {
+  const submit = () => {
+    const addr = props.address.trim();
+    if (addr.length > 0) {
+      props.onCommand(Commands.senderConnect, { addr });
+    }
+  };
   return (
-    <View class="gap-2">
-      <View class="flex-row items-center justify-between">
-        <Text class="text-foreground font-semibold" style={type("title3")}>
-          {t("m.discovered_title")}
-        </Text>
-        <Button
-          onPress={() => {
-            props.onCommand(Commands.discoveryRefresh);
-          }}
-          disabled={props.busy || props.scanning}
-          class={`${rowButton} px-4`}
-        >
-          <Text class="text-secondary-foreground" style={type("footnote")}>
-            {props.scanning ? t("m.refreshing") : t("m.refresh")}
-          </Text>
-        </Button>
-      </View>
+    <View class="gap-2" testID="connect-card">
+      <Text class="text-foreground font-semibold" style={type("title3")}>
+        {t("m.connect_title")}
+      </Text>
       <View class={card}>
+        <Text class="text-muted-foreground font-semibold" style={type("footnote")}>
+          {t("m.address_label")}
+        </Text>
+        <View class="flex-row items-center gap-2">
+          <Input
+            testID="host-address-input"
+            value={props.address}
+            onChange={(event) => props.onAddressChange(event.value)}
+            onSubmit={submit}
+            placeholder={t("m.addr_placeholder")}
+            returnKeyType="go"
+            autoCapitalize="none"
+            autoCorrect={false}
+            accessibilityLabel={t("m.address_label")}
+            class="flex-1 min-w-0 h-12 rounded-(--radius-control) border border-input bg-card px-3 text-foreground placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            style={{ height: 48, fontSize: 17, lineHeight: 22 }}
+          />
+          <Button
+            testID="connect-host-button"
+            onPress={submit}
+            disabled={props.busy || props.address.trim().length === 0 || props.connecting}
+            class={`h-12 shrink-0 flex-row px-4 ${secondaryButton}`}
+          >
+            <Text class="text-secondary-foreground font-semibold" style={type("callout")}>
+              {props.connecting ? t("m.connecting") : t("m.connect_host")}
+            </Text>
+          </Button>
+        </View>
+        <View class="h-px bg-border" />
+        <View class="flex-row items-center justify-between gap-2">
+          <Text class="text-foreground font-semibold" style={type("body")}>
+            {t("m.discovered_title")}
+          </Text>
+          <Button
+            testID="discovery-refresh-button"
+            onPress={() => {
+              props.onCommand(Commands.discoveryRefresh);
+            }}
+            disabled={props.busy || props.scanning}
+            class={`${rowButton} shrink-0 px-3`}
+          >
+            <Text class="text-secondary-foreground font-semibold" style={type("footnote")}>
+              {props.scanning ? t("m.refreshing") : t("m.refresh")}
+            </Text>
+          </Button>
+        </View>
         <If
           when={props.hosts.length > 0}
           else={
-            <Text class="text-muted-foreground" style={type("footnote")}>
+            <Text
+              testID="discovery-empty"
+              classList={{
+                "text-danger": props.failed,
+                "text-muted-foreground": !props.failed,
+              }}
+              style={type("footnote")}
+            >
               {props.failed
                 ? t("m.discovery_failed")
                 : props.scanning
@@ -338,100 +432,106 @@ function DiscoveredList(props: {
           <Text class="text-muted-foreground" style={type("footnote")}>
             {t("m.discovery_hint")}
           </Text>
-          <Each of={props.hosts} key={(host) => `${host.id}|${host.addr}`}>
-            {(host) => {
-              const connected = () => props.connectedIds.includes(host().id);
-              const connectable = () =>
-                host().compatible &&
-                !connected() &&
-                !props.connecting &&
-                !props.busy;
-              return (
-                <View class="flex-row items-center gap-3">
-                  <View class="flex-1 min-w-0 gap-0.5">
-                    <Text class="text-foreground font-semibold" style={type("body")}>
-                      {host().name || host().id}
-                    </Text>
-                    <Text class="text-muted-foreground" style={type("footnote")}>
-                      {host().compatible
-                        ? host().addr
-                        : `${host().addr} · ${t("m.incompatible")}`}
-                    </Text>
-                  </View>
-                  <Button
-                    onPress={() => {
+          <View testID="discovered-hosts" class="gap-2">
+            <Each of={props.hosts} key={(host) => `${host.id}|${host.addr}`}>
+              {(host) => {
+                const connected = () => props.connectedIds.includes(host().id);
+                const connectable = () =>
+                  host().compatible && !connected() && !props.connecting && !props.busy;
+                return (
+                  <HostRow
+                    host={host()}
+                    connected={connected()}
+                    connectable={connectable()}
+                    onConnect={() => {
                       props.onCommand(Commands.senderConnect, { addr: host().addr });
                     }}
-                    disabled={!connectable()}
-                    class={`${rowButton} px-4`}
-                  >
-                    <Text
-                      classList={{
-                        "text-secondary-foreground": connectable(),
-                        "text-muted-foreground": !connectable(),
-                      }}
-                      style={type("footnote")}
-                    >
-                      {connected() ? t("m.connected") : t("m.connect")}
-                    </Text>
-                  </Button>
-                </View>
-              );
-            }}
-          </Each>
+                  />
+                );
+              }}
+            </Each>
+          </View>
         </If>
       </View>
     </View>
   );
 }
 
-function AddressCard(props: {
-  address: string;
+function MoreDiscoveredList(props: {
+  hosts: DiscoveredHost[];
+  connectedIds: string[];
   busy: boolean;
   connecting: boolean;
-  onAddressChange: (value: string) => void;
   onCommand: CommandRunner;
 }) {
-  const submit = () => {
-    const addr = props.address.trim();
-    if (addr.length > 0) {
-      props.onCommand(Commands.senderConnect, { addr });
-    }
-  };
   return (
-    <View class="gap-2">
-      <Text class="text-foreground font-semibold" style={type("title3")}>
-        {t("m.manual_title")}
-      </Text>
-      <View class={card}>
-        <Input
-          testID="host-address-input"
-          value={props.address}
-          onChange={(event) => props.onAddressChange(event.value)}
-          onSubmit={submit}
-          placeholder={t("m.addr_placeholder")}
-          returnKeyType="go"
-          autoCapitalize="none"
-          autoCorrect={false}
-          class="h-11 rounded-(--radius-control) border border-input bg-card px-3 text-foreground"
-          style={{ height: 44, fontSize: 16 }}
-        />
-        <Button
-          onPress={submit}
-          disabled={props.busy || props.address.trim().length === 0 || props.connecting}
-          class={`${secondaryButton} h-11 flex-row`}
-        >
-          <Text class="text-secondary-foreground font-semibold" style={type("callout")}>
-            {props.connecting ? t("m.connecting") : t("m.connect_host")}
-          </Text>
-        </Button>
+    <If when={props.hosts.length > 0}>
+      <View class="gap-2" testID="more-discovered-hosts">
+        <Text class="text-foreground font-semibold" style={type("title3")}>
+          {t("m.discovered_more_title")}
+        </Text>
+        <View class={card}>
+          <Each of={props.hosts} key={(host) => `${host.id}|${host.addr}`}>
+            {(host) => {
+              const connected = () => props.connectedIds.includes(host().id);
+              const connectable = () =>
+                host().compatible && !connected() && !props.connecting && !props.busy;
+              return (
+                <HostRow
+                  host={host()}
+                  connected={connected()}
+                  connectable={connectable()}
+                  onConnect={() => {
+                    props.onCommand(Commands.senderConnect, { addr: host().addr });
+                  }}
+                />
+              );
+            }}
+          </Each>
+        </View>
       </View>
+    </If>
+  );
+}
+
+function TabBar(props: { tab: Tab; onTab: (tab: Tab) => void }) {
+  const tabButton = (target: Tab, label: string, testID: string) => (
+    <Button
+      testID={testID}
+      onPress={() => props.onTab(target)}
+      selected={props.tab === target}
+      role="tab"
+      class="h-14 flex-1 flex-row items-center justify-center focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <Text
+        class="font-semibold"
+        style={type("footnote")}
+        classList={{
+          "text-accentink": props.tab === target,
+          "text-muted-foreground": props.tab !== target,
+        }}
+      >
+        {label}
+      </Text>
+    </Button>
+  );
+
+  return (
+    <View
+      testID="tab-bar"
+      class="flex-row border-t border-border bg-background"
+      style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+      role="tablist"
+      accessibilityLabel={t("a11y.tabs")}
+    >
+      {tabButton("receive", t("m.tab_receive"), "tab-receive")}
+      {tabButton("send", t("m.tab_send"), "tab-send")}
+      {tabButton("settings", t("m.settings"), "tab-settings")}
     </View>
   );
 }
 
 function App() {
-  const screen = signal<Screen>("main");
   const tab = signal<Tab>("receive");
   const snapshot = signal<HostSnapshot | null>(null);
   const stateError = signal<BridgeError | null>(null);
@@ -470,8 +570,8 @@ function App() {
   });
 
   BackHandler.on("press", () => {
-    if (screen() === "settings") {
-      screen.set("main");
+    if (tab() === "settings") {
+      tab.set("receive");
       return true;
     }
     return false;
@@ -496,6 +596,8 @@ function App() {
 
   const peers = computed(() => snapshot()?.peers ?? []);
   const discoveryHosts = computed(() => snapshot()?.discovery.hosts ?? []);
+  const priorityHosts = computed(() => discoveryHosts().slice(0, 2));
+  const moreHosts = computed(() => discoveryHosts().slice(2));
   const streamingPeers = computed(() =>
     peers().filter((peer) => peer.state.toLowerCase() === "streaming"),
   );
@@ -539,12 +641,11 @@ function App() {
   const headerSubtitle = computed(() => {
     if (tab() === "send") return t("m.send_subtitle");
     const s = snapshot();
-    if (!s) return t("m.bridge_connecting");
-    if (!s.service.running) return t("m.service_off");
-    if (!s.engine.running) return t("m.service_starting");
-    return s.engine.name
+    // 设备身份放在标题副标题；服务/引擎是否运行由下方状态行（颜色+文字）负责，
+    // 避免两处重复同一句「前台服务未启动」。
+    return s?.engine.name
       ? `${s.engine.name} · ${s.engine.idShort}`
-      : t("m.node_starting");
+      : t("m.receive_subtitle");
   });
 
   const statusLive = computed(() => {
@@ -654,6 +755,16 @@ function App() {
     return s.sender.sending ? false : !canStartSend();
   });
 
+  const sendHint = computed(() => {
+    const s = snapshot();
+    if (!s || s.sender.sending || s.sender.connecting) return "";
+    if (!s.sender.hasSession) return t("m.sender_gate_connect");
+    if (s.capture.selection === "off") return t("m.sender_gate_capture");
+    if (s.capture.state === "Stopping") return t("m.sender_gate_stopping");
+    if (!s.engine.running) return t("m.sender_gate_engine");
+    return "";
+  });
+
   const telemetryMetrics = computed(() => {
     const s = snapshot();
     const m = s?.telemetry;
@@ -684,207 +795,281 @@ function App() {
     return `${t("m.metric_e2e")} ${msFromUs(m.e2eLatencyUs ?? 0)} · ${t("m.metric_plc")} ${m.plcCount ?? 0} · ${t("m.metric_late")} ${m.lateDrops ?? 0}`;
   });
 
-  const receiveBody = (
-    <View class="gap-5">
-      <View class="gap-2">
-        <SignalRibbon
-          live={receiveLive()}
-          level={receiveLevel()}
-          height={104}
-          label={receiveLive() ? t("m.signal_live") : t("m.signal_idle")}
-        />
-        <StatusRow text={receiveStatus()} live={statusLive()} error={statusError()} />
-      </View>
-      <ErrorBlock errors={errors()} />
-      <NoticeBlock notices={notices()} />
-      <Button
-        onPress={() => {
-          const running = snapshot()?.service.running === true;
-          void runCommand(running ? Commands.serviceStop : Commands.serviceStart);
-        }}
-        disabled={busy() !== "" || snapshot() === null}
-        class={`h-12 w-full flex-row ${primaryButton}`}
-      >
-        <Text class="text-primary-foreground font-semibold" style={type("headline")}>
-          {snapshot()?.service.running ? t("m.stop_receive") : t("m.start_receive")}
-        </Text>
-      </Button>
-      <View class="gap-2">
-        <Text class="text-foreground font-semibold" style={type("title3")}>
-          {t("m.metrics_title")}
-        </Text>
-        <MetricGrid items={playbackMetrics()} />
-        <Text class="text-muted-foreground" style={type("footnote")}>
-          {`${t("m.metric_low_latency")} ${snapshot()?.service.lowLatency ? t("m.low_latency_on") : t("m.low_latency_off")} · ${t("m.metric_ring")} ${formatFrames(snapshot()?.service.ringBufferedFrames ?? 0)}/${formatFrames(snapshot()?.service.ringCapacityFrames ?? 0)} · ${t("m.metric_queued")} ${snapshot()?.service.queuedFrames ?? 0}/${snapshot()?.service.queueTargetFrames ?? 0}`}
-        </Text>
-      </View>
-      <EngineCard engine={snapshot()?.engine} ready={snapshot() !== null} />
-      <DeviceList peers={peers()} busy={busy() !== ""} onCommand={commandRunner} />
-      <DiscoveredList
-        hosts={discoveryHosts()}
-        connectedIds={connectedIds()}
-        failed={snapshot()?.discovery.failed === true}
-        scanning={snapshot()?.discovery.scanning === true}
-        connecting={snapshot()?.sender.connecting === true}
-        busy={busy() !== ""}
-        onCommand={commandRunner}
-      />
-      <AddressCard
-        address={address()}
-        busy={busy() !== ""}
-        connecting={snapshot()?.sender.connecting === true}
-        onAddressChange={(value) => address.set(value)}
-        onCommand={commandRunner}
-      />
+  const header = (title: string, subtitle: string) => (
+    <View class="gap-1">
+      <Text class="text-foreground" style={type("largeTitle")}>
+        {title}
+      </Text>
+      <Text class="text-muted-foreground" style={type("callout")}>
+        {subtitle}
+      </Text>
     </View>
   );
 
-  const sendBody = (
-    <View class="gap-5">
-      <View class="gap-2">
-        <SignalRibbon
-          live={sendLive()}
-          level={sendLive() ? 0.45 : 0}
-          height={104}
-          label={sendLive() ? t("m.signal_live") : t("m.signal_idle")}
-        />
-        <StatusRow text={sendStatus()} live={statusLive()} error={statusError()} />
-      </View>
-      <ErrorBlock errors={errors()} />
-      <NoticeBlock notices={notices()} />
-      <View class="gap-2">
-        <Text class="text-foreground font-semibold" style={type("title3")}>
-          {t("m.capture_title")}
-        </Text>
-        <View class={card}>
-          <View class="flex-row gap-2">
+  const connectCard = () => (
+    <ConnectCard
+      address={address()}
+      busy={busy() !== ""}
+      connecting={snapshot()?.sender.connecting === true}
+      hosts={priorityHosts()}
+      connectedIds={connectedIds()}
+      failed={snapshot()?.discovery.failed === true}
+      scanning={snapshot()?.discovery.scanning === true}
+      onAddressChange={(value) => address.set(value)}
+      onCommand={commandRunner}
+    />
+  );
+
+  const moreDiscovered = () => (
+    <MoreDiscoveredList
+      hosts={moreHosts()}
+      connectedIds={connectedIds()}
+      busy={busy() !== ""}
+      connecting={snapshot()?.sender.connecting === true}
+      onCommand={commandRunner}
+    />
+  );
+
+  const receivePage = (
+    <Scroll
+      testID="receive-scroll"
+      class="flex-1"
+      keyboardShouldPersistTaps="handled"
+    >
+      <View
+        class="gap-4 px-5 pb-8"
+        style={{ paddingTop: "calc(env(safe-area-inset-top) + 12px)" }}
+      >
+        {header(t("m.tab_receive"), headerSubtitle())}
+        <View testID="first-screen-priority" class="gap-4">
+          {connectCard()}
+          <View class="gap-2">
+            <StatusRow
+              testID="receive-status"
+              text={receiveStatus()}
+              live={statusLive()}
+              error={statusError()}
+            />
             <Button
+              testID="receive-primary-action"
               onPress={() => {
-                void runCommand(Commands.captureSelect, { source: "off" });
+                const running = snapshot()?.service.running === true;
+                void runCommand(running ? Commands.serviceStop : Commands.serviceStart);
               }}
-              selected={snapshot()?.capture.selection === "off"}
               disabled={busy() !== "" || snapshot() === null}
-              class={`h-11 flex-1 flex-row items-center justify-center rounded-(--radius-control) focus-visible:ring-2 focus-visible:ring-ring ${snapshot()?.capture.selection === "off" ? "bg-accent" : "bg-secondary"}`}
+              class={`h-12 w-full flex-row items-center justify-center ${primaryButton}`}
             >
-              <Text
-                classList={{
-                  "text-foreground font-semibold": snapshot()?.capture.selection === "off",
-                  "text-muted-foreground": snapshot()?.capture.selection !== "off",
-                }}
-                style={type("footnote")}
-              >
-                {t("m.capture_off")}
+              <Text class="text-primary-foreground font-semibold" style={type("headline")}>
+                {snapshot()?.service.running ? t("m.stop_receive") : t("m.start_receive")}
               </Text>
             </Button>
-            <Button
-              onPress={() => {
-                void runCommand(Commands.captureSelect, { source: "microphone" });
-              }}
-              selected={snapshot()?.capture.selection === "microphone"}
-              disabled={busy() !== "" || snapshot() === null}
-              class={`h-11 flex-1 flex-row items-center justify-center rounded-(--radius-control) focus-visible:ring-2 focus-visible:ring-ring ${snapshot()?.capture.selection === "microphone" ? "bg-accent" : "bg-secondary"}`}
-            >
-              <Text
-                classList={{
-                  "text-foreground font-semibold": snapshot()?.capture.selection === "microphone",
-                  "text-muted-foreground": snapshot()?.capture.selection !== "microphone",
-                }}
-                style={type("footnote")}
-              >
-                {t("m.capture_mic")}
-              </Text>
-            </Button>
-            <Button
-              onPress={() => {
-                void runCommand(Commands.captureSelect, { source: "systemLoopback" });
-              }}
-              selected={snapshot()?.capture.selection === "systemLoopback"}
-              disabled={busy() !== "" || snapshot() === null}
-              class={`h-11 flex-1 flex-row items-center justify-center rounded-(--radius-control) focus-visible:ring-2 focus-visible:ring-ring ${snapshot()?.capture.selection === "systemLoopback" ? "bg-accent" : "bg-secondary"}`}
-            >
-              <Text
-                classList={{
-                  "text-foreground font-semibold": snapshot()?.capture.selection === "systemLoopback",
-                  "text-muted-foreground": snapshot()?.capture.selection !== "systemLoopback",
-                }}
-                style={type("footnote")}
-              >
-                {t("m.capture_loopback")}
-              </Text>
-            </Button>
-          </View>
-          <View class="flex-row justify-between gap-3">
-            <Text class="text-muted-foreground" style={type("footnote")}>
-              {t("m.capture_state")}
-            </Text>
-            <Text class="text-foreground" style={type("footnote")}>
-              {`${captureSourceLabel(snapshot()?.capture.selection ?? "off")} · ${captureStateLabel(snapshot()?.capture.state ?? "Idle")}`}
-            </Text>
-          </View>
-          <Text class="text-muted-foreground" style={type("footnote")}>
-            {`${t("m.capture_ring")} ${snapshot()?.capture.ringOverflowFrames ?? 0} · ${t("m.capture_available")} ${snapshot()?.capture.ringAvailableFrames ?? 0}`}
-          </Text>
-          <If when={snapshot()?.capture.selection === "systemLoopback"}>
-            <Text class="text-muted-foreground" style={type("footnote")}>
-              {t("m.capture_loopback_hint")}
-            </Text>
-          </If>
-        </View>
-      </View>
-      <View class="gap-2">
-        <Text class="text-foreground font-semibold" style={type("title3")}>
-          {t("m.sender_title")}
-        </Text>
-        <View class={card}>
-          <View class="flex-row justify-between gap-3">
-            <Text class="text-muted-foreground" style={type("footnote")}>
-              {t("m.sender_state")}
-            </Text>
-            <Text class="text-foreground" style={type("footnote")}>
-              {sendStatus()}
-            </Text>
-          </View>
-          <View class="flex-row justify-between gap-3">
-            <Text class="text-muted-foreground" style={type("footnote")}>
-              {t("m.target")}
-            </Text>
-            <Text class="text-foreground font-mono" style={type("footnote")}>
-              {snapshot()?.sender.targetAddr || snapshot()?.sender.peerStateLabel || "—"}
-            </Text>
           </View>
         </View>
-        <Button
-          onPress={() => {
-            const sending = snapshot()?.sender.sending === true;
-            void runCommand(sending ? Commands.senderStopSend : Commands.senderStartSend);
-          }}
-          disabled={sendButtonDisabled()}
-          class={`h-12 w-full flex-row ${primaryButton}`}
-        >
-          <Text class="text-primary-foreground font-semibold" style={type("headline")}>
-            {snapshot()?.sender.sending ? t("m.sender_stop") : t("m.sender_start")}
-          </Text>
-        </Button>
+
+        <View testID="secondary-content" class="gap-5">
+          <ErrorBlock errors={errors()} />
+          <NoticeBlock notices={notices()} />
+          <View class="gap-2">
+            <View testID="signal-ribbon">
+              <SignalRibbon
+                live={receiveLive()}
+                level={receiveLevel()}
+                height={72}
+                label={receiveLive() ? t("m.signal_live") : t("m.signal_idle")}
+              />
+            </View>
+            <Text class="text-foreground font-semibold" style={type("title3")}>
+              {t("m.metrics_title")}
+            </Text>
+            <MetricGrid items={playbackMetrics()} />
+            <Text class="text-muted-foreground" style={type("footnote")}>
+              {`${t("m.metric_low_latency")} ${snapshot()?.service.lowLatency ? t("m.low_latency_on") : t("m.low_latency_off")} · ${t("m.metric_ring")} ${formatFrames(snapshot()?.service.ringBufferedFrames ?? 0)}/${formatFrames(snapshot()?.service.ringCapacityFrames ?? 0)} · ${t("m.metric_queued")} ${snapshot()?.service.queuedFrames ?? 0}/${snapshot()?.service.queueTargetFrames ?? 0}`}
+            </Text>
+          </View>
+          <DeviceList peers={peers()} busy={busy() !== ""} onCommand={commandRunner} />
+          <EngineCard engine={snapshot()?.engine} ready={snapshot() !== null} />
+          {moreDiscovered()}
+        </View>
       </View>
-      <AddressCard
-        address={address()}
-        busy={busy() !== ""}
-        connecting={snapshot()?.sender.connecting === true}
-        onAddressChange={(value) => address.set(value)}
-        onCommand={commandRunner}
-      />
-      <EngineCard engine={snapshot()?.engine} ready={snapshot() !== null} />
-      <View class="gap-2">
-        <Text class="text-foreground font-semibold" style={type("title3")}>
-          {t("m.telemetry_title")}
-        </Text>
-        <MetricGrid items={telemetryMetrics()} />
-        <Text class="text-muted-foreground" style={type("footnote")}>
-          {telemetryDetail()}
-        </Text>
+    </Scroll>
+  );
+
+  const sendPage = (
+    <Scroll
+      testID="send-scroll"
+      class="flex-1"
+      keyboardShouldPersistTaps="handled"
+    >
+      <View
+        class="gap-4 px-5 pb-8"
+        style={{ paddingTop: "calc(env(safe-area-inset-top) + 12px)" }}
+      >
+        {header(t("m.tab_send"), t("m.send_subtitle"))}
+        <View testID="first-screen-priority" class="gap-4">
+          {connectCard()}
+          <View class="gap-2">
+            <StatusRow
+              testID="send-status"
+              text={sendStatus()}
+              live={statusLive()}
+              error={statusError()}
+            />
+            <Button
+              testID="send-primary-action"
+              onPress={() => {
+                const sending = snapshot()?.sender.sending === true;
+                void runCommand(sending ? Commands.senderStopSend : Commands.senderStartSend);
+              }}
+              disabled={sendButtonDisabled()}
+              class={`h-12 w-full flex-row items-center justify-center ${primaryButton}`}
+            >
+              <Text class="text-primary-foreground font-semibold" style={type("headline")}>
+                {snapshot()?.sender.sending ? t("m.sender_stop") : t("m.sender_start")}
+              </Text>
+            </Button>
+            <If when={sendHint().length > 0}>
+              <Text testID="send-gate-hint" class="text-muted-foreground" style={type("footnote")}>
+                {sendHint()}
+              </Text>
+            </If>
+          </View>
+          <View class="gap-2">
+            <Text class="text-foreground font-semibold" style={type("title3")}>
+              {t("m.capture_title")}
+            </Text>
+            <View class={card}>
+              <ToggleGroup
+                axis="horizontal"
+                class="flex-row gap-2"
+                accessibilityLabel={t("m.capture_title")}
+              >
+                <Toggle
+                  testID="capture-off"
+                  pressed={snapshot()?.capture.selection === "off"}
+                  onChange={() => {
+                    void runCommand(Commands.captureSelect, { source: "off" });
+                  }}
+                  disabled={busy() !== "" || snapshot() === null}
+                  class={`h-12 flex-1 flex-row items-center justify-center rounded-(--radius-control) border focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${snapshot()?.capture.selection === "off" ? "border-primary bg-accent" : "border-transparent bg-secondary"}`}
+                >
+                  <Text
+                    classList={{
+                      "text-foreground font-semibold": snapshot()?.capture.selection === "off",
+                      "text-muted-foreground font-semibold": snapshot()?.capture.selection !== "off",
+                    }}
+                    style={type("callout")}
+                  >
+                    {t("m.capture_off")}
+                  </Text>
+                </Toggle>
+                <Toggle
+                  testID="capture-microphone"
+                  pressed={snapshot()?.capture.selection === "microphone"}
+                  onChange={() => {
+                    void runCommand(Commands.captureSelect, { source: "microphone" });
+                  }}
+                  disabled={busy() !== "" || snapshot() === null}
+                  class={`h-12 flex-1 flex-row items-center justify-center rounded-(--radius-control) border focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${snapshot()?.capture.selection === "microphone" ? "border-primary bg-accent" : "border-transparent bg-secondary"}`}
+                >
+                  <Text
+                    classList={{
+                      "text-foreground font-semibold": snapshot()?.capture.selection === "microphone",
+                      "text-muted-foreground font-semibold": snapshot()?.capture.selection !== "microphone",
+                    }}
+                    style={type("callout")}
+                  >
+                    {t("m.capture_mic")}
+                  </Text>
+                </Toggle>
+                <Toggle
+                  testID="capture-loopback"
+                  pressed={snapshot()?.capture.selection === "systemLoopback"}
+                  onChange={() => {
+                    void runCommand(Commands.captureSelect, { source: "systemLoopback" });
+                  }}
+                  disabled={busy() !== "" || snapshot() === null}
+                  class={`h-12 flex-1 flex-row items-center justify-center rounded-(--radius-control) border focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${snapshot()?.capture.selection === "systemLoopback" ? "border-primary bg-accent" : "border-transparent bg-secondary"}`}
+                >
+                  <Text
+                    classList={{
+                      "text-foreground font-semibold": snapshot()?.capture.selection === "systemLoopback",
+                      "text-muted-foreground font-semibold": snapshot()?.capture.selection !== "systemLoopback",
+                    }}
+                    style={type("callout")}
+                  >
+                    {t("m.capture_loopback")}
+                  </Text>
+                </Toggle>
+              </ToggleGroup>
+              <View class="flex-row justify-between gap-3">
+                <Text class="text-muted-foreground" style={type("footnote")}>
+                  {t("m.capture_state")}
+                </Text>
+                <Text class="text-foreground" style={type("footnote")}>
+                  {`${captureSourceLabel(snapshot()?.capture.selection ?? "off")} · ${captureStateLabel(snapshot()?.capture.state ?? "Idle")}`}
+                </Text>
+              </View>
+              <If when={snapshot()?.capture.selection === "systemLoopback"}>
+                <Text class="text-muted-foreground" style={type("footnote")}>
+                  {t("m.capture_loopback_hint")}
+                </Text>
+              </If>
+            </View>
+          </View>
+        </View>
+
+        <View testID="secondary-content" class="gap-5">
+          <ErrorBlock errors={errors()} />
+          <NoticeBlock notices={notices()} />
+          <View class="gap-2">
+            <View testID="signal-ribbon">
+              <SignalRibbon
+                live={sendLive()}
+                level={sendLive() ? 0.45 : 0}
+                height={72}
+                label={sendLive() ? t("m.signal_live") : t("m.signal_idle")}
+              />
+            </View>
+            <Text class="text-foreground font-semibold" style={type("title3")}>
+              {t("m.telemetry_title")}
+            </Text>
+            <MetricGrid items={telemetryMetrics()} />
+            <Text class="text-muted-foreground" style={type("footnote")}>
+              {telemetryDetail()}
+            </Text>
+          </View>
+          <View class="gap-2">
+            <Text class="text-foreground font-semibold" style={type("title3")}>
+              {t("m.sender_title")}
+            </Text>
+            <View class={card}>
+              <View class="flex-row justify-between gap-3">
+                <Text class="text-muted-foreground" style={type("footnote")}>
+                  {t("m.sender_state")}
+                </Text>
+                <Text class="text-foreground" style={type("footnote")}>
+                  {sendStatus()}
+                </Text>
+              </View>
+              <View class="flex-row justify-between gap-3">
+                <Text class="text-muted-foreground" style={type("footnote")}>
+                  {t("m.target")}
+                </Text>
+                <Text class="text-foreground font-mono" style={type("footnote")}>
+                  {snapshot()?.sender.targetAddr || snapshot()?.sender.peerStateLabel || "—"}
+                </Text>
+              </View>
+              <Text class="text-muted-foreground tabular-nums" style={type("footnote")}>
+                {`${t("m.capture_ring")} ${snapshot()?.capture.ringOverflowFrames ?? 0} · ${t("m.capture_available")} ${snapshot()?.capture.ringAvailableFrames ?? 0}`}
+              </Text>
+            </View>
+          </View>
+          <DeviceList peers={peers()} busy={busy() !== ""} onCommand={commandRunner} />
+          <EngineCard engine={snapshot()?.engine} ready={snapshot() !== null} />
+          {moreDiscovered()}
+        </View>
       </View>
-      <DeviceList peers={peers()} busy={busy() !== ""} onCommand={commandRunner} />
-    </View>
+    </Scroll>
   );
 
   const updateCard = (
@@ -925,7 +1110,7 @@ function App() {
               void runCommand(Commands.updateDownload);
             }}
             disabled={busy() !== ""}
-            class={`h-11 flex-row ${secondaryButton}`}
+            class={`h-12 w-full flex-row ${secondaryButton}`}
           >
             <Text class="text-secondary-foreground font-semibold" style={type("callout")}>
               {t("m.update_download", { version: snapshot()?.update.version ?? "—" })}
@@ -950,7 +1135,7 @@ function App() {
               void runCommand(Commands.updateInstall);
             }}
             disabled={busy() !== ""}
-            class={`h-11 flex-row ${primaryButton}`}
+            class={`h-12 w-full flex-row ${primaryButton}`}
           >
             <Text class="text-primary-foreground font-semibold" style={type("callout")}>
               {t("m.update_install")}
@@ -966,7 +1151,7 @@ function App() {
               void runCommand(Commands.updateInstall);
             }}
             disabled={busy() !== ""}
-            class={`h-11 flex-row ${primaryButton}`}
+            class={`h-12 w-full flex-row ${primaryButton}`}
           >
             <Text class="text-primary-foreground font-semibold" style={type("callout")}>
               {t("m.update_continue_install")}
@@ -990,7 +1175,7 @@ function App() {
               void runCommand(Commands.updateCheck);
             }}
             disabled={busy() !== ""}
-            class={`h-11 flex-row ${secondaryButton}`}
+            class={`h-12 w-full flex-row ${secondaryButton}`}
           >
             <Text class="text-secondary-foreground font-semibold" style={type("callout")}>
               {t("m.update_check")}
@@ -1001,176 +1186,96 @@ function App() {
     </View>
   );
 
-  const settingsBody = (
-    <View class="gap-5">
-      <ErrorBlock errors={errors()} />
-      <View class={card}>
-        <View class="flex-row justify-between gap-3">
-          <Text class="text-muted-foreground" style={type("footnote")}>
-            {t("m.version")}
-          </Text>
-          <Text class="text-foreground font-mono" style={type("footnote")}>
-            {`${snapshot()?.host.versionName ?? "—"}${snapshot()?.host.debug ? " · debug" : ""}`}
-          </Text>
-        </View>
-        <View class="flex-row justify-between gap-3">
-          <Text class="text-muted-foreground" style={type("footnote")}>
-            {t("m.bridge_protocol")}
-          </Text>
-          <Text class="text-foreground font-mono" style={type("footnote")}>
-            {t("m.bridge_protocol_value", {
-              api: `${snapshot()?.api ?? BRIDGE_API}`,
-              shell: snapshot()?.host.shell ?? "nsh",
-            })}
-          </Text>
-        </View>
-      </View>
-      <View class={card}>
-        <Text class="text-foreground font-semibold" style={type("body")}>
-          {t("m.low_latency_setting")}
-        </Text>
-        <Text class="text-muted-foreground" style={type("footnote")}>
-          {t("m.low_latency_setting_hint")}
-        </Text>
-        <Button
-          onPress={() => {
-            void runCommand(Commands.settingsSetLowLatency, {
-              enabled: !(snapshot()?.settings.lowLatencyEnabled ?? false),
-            });
-          }}
-          disabled={busy() !== "" || snapshot() === null}
-          class={`h-11 flex-row ${secondaryButton}`}
-        >
-          <Text class="text-secondary-foreground font-semibold" style={type("callout")}>
-            {snapshot()?.settings.lowLatencyEnabled
-              ? t("m.low_latency_setting_on")
-              : t("m.low_latency_setting_off")}
-          </Text>
-        </Button>
-      </View>
-      {updateCard}
-      <View class="gap-2">
-        <Text class="text-foreground font-semibold" style={type("title3")}>
-          {t("m.shell_title")}
-        </Text>
-        <View class={card}>
-          <Text class="text-muted-foreground" style={type("footnote")}>
-            {t("m.shell_hint")}
-          </Text>
-          <Button
-            onPress={() => {
-              void runCommand(Commands.shellUseLegacy);
-            }}
-            disabled={busy() !== ""}
-            class={`h-11 flex-row ${secondaryButton}`}
-          >
-            <Text class="text-secondary-foreground font-semibold" style={type("callout")}>
-              {t("m.use_legacy")}
-            </Text>
-          </Button>
-        </View>
-      </View>
-    </View>
-  );
-
-  const mainShell = (
-    <View class="flex-1 bg-background">
-      <View class="flex-1">
-        <Scroll class="flex-1">
-          <View class="gap-5 px-5 pb-6" style={{ paddingTop: "calc(env(safe-area-inset-top) + 12px)" }}>
-            <View class="flex-row items-start justify-between gap-3">
-              <View class="flex-1 min-w-0 gap-1">
-                <Text class="text-foreground" style={type("largeTitle")}>
-                  {tab() === "receive" ? t("m.tab_receive") : t("m.tab_send")}
-                </Text>
-                <Text class="text-muted-foreground" style={type("callout")}>
-                  {headerSubtitle()}
-                </Text>
-              </View>
-              <Button
-                onPress={() => screen.set("settings")}
-                class={`${rowButton} mt-2 px-3`}
-              >
-                <Text class="text-secondary-foreground font-semibold" style={type("footnote")}>
-                  {t("m.settings")}
-                </Text>
-              </Button>
-            </View>
-            <If when={tab() === "receive"} else={sendBody}>
-              {receiveBody}
-            </If>
-          </View>
-        </Scroll>
-      </View>
-      <View
-        class="flex-row border-t border-border bg-background"
-        style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
-        role="tablist"
-        accessibilityLabel={t("a11y.tabs")}
-      >
-        <Button
-          onPress={() => tab.set("receive")}
-          selected={tab() === "receive"}
-          role="tab"
-          class="h-12 flex-1 flex-row items-center justify-center focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <Text
-            class="font-semibold"
-            style={type("footnote")}
-            classList={{
-              "text-accentink": tab() === "receive",
-              "text-muted-foreground": tab() !== "receive",
-            }}
-          >
-            {t("m.tab_receive")}
-          </Text>
-        </Button>
-        <Button
-          onPress={() => tab.set("send")}
-          selected={tab() === "send"}
-          role="tab"
-          class="h-12 flex-1 flex-row items-center justify-center focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <Text
-            class="font-semibold"
-            style={type("footnote")}
-            classList={{
-              "text-accentink": tab() === "send",
-              "text-muted-foreground": tab() !== "send",
-            }}
-          >
-            {t("m.tab_send")}
-          </Text>
-        </Button>
-      </View>
-    </View>
-  );
+  const lowLatencyEnabled = computed(() => snapshot()?.settings.lowLatencyEnabled === true);
 
   const settingsPage = (
-    <View class="flex-1 bg-background">
-      <Scroll class="flex-1">
-        <View class="gap-5 px-5 pb-6" style={{ paddingTop: "calc(env(safe-area-inset-top) + 12px)" }}>
-          <View class="flex-row items-center gap-3">
-            <Button onPress={() => screen.set("main")} class={`${rowButton} px-3`}>
-              <Text class="text-secondary-foreground font-semibold" style={type("footnote")}>
-                {t("m.back")}
+    <Scroll
+      testID="settings-scroll"
+      class="flex-1"
+      keyboardShouldPersistTaps="handled"
+    >
+      <View
+        class="gap-5 px-5 pb-8"
+        style={{ paddingTop: "calc(env(safe-area-inset-top) + 12px)" }}
+      >
+        {header(t("m.settings_title"), t("m.settings_subtitle"))}
+        <ErrorBlock errors={errors()} />
+        <View class="gap-2">
+          <Text class="text-foreground font-semibold" style={type("title3")}>
+            {t("m.low_latency_setting")}
+          </Text>
+          <View class={card}>
+            <Text class="text-muted-foreground" style={type("footnote")}>
+              {t("m.low_latency_setting_hint")}
+            </Text>
+            <Button
+              testID="low-latency-toggle"
+              onPress={() => {
+                void runCommand(Commands.settingsSetLowLatency, {
+                  enabled: !lowLatencyEnabled(),
+                });
+              }}
+              disabled={busy() !== "" || snapshot() === null}
+              selected={lowLatencyEnabled()}
+              class={`h-12 w-full flex-row items-center justify-center rounded-(--radius-control) focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${lowLatencyEnabled() ? "bg-primary active:bg-primary/90" : "bg-secondary active:opacity-80"}`}
+            >
+              <Text
+                classList={{
+                  "text-primary-foreground font-semibold": lowLatencyEnabled(),
+                  "text-secondary-foreground font-semibold": !lowLatencyEnabled(),
+                }}
+                style={type("callout")}
+              >
+                {lowLatencyEnabled()
+                  ? t("m.low_latency_setting_on")
+                  : t("m.low_latency_setting_off")}
               </Text>
             </Button>
-            <Text class="text-foreground" style={type("largeTitle")}>
-              {t("m.settings_title")}
-            </Text>
           </View>
-          {settingsBody}
         </View>
-      </Scroll>
-    </View>
+        {updateCard}
+        <View class="gap-2">
+          <Text class="text-foreground font-semibold" style={type("title3")}>
+            {t("m.settings_about")}
+          </Text>
+          <View class={card}>
+            <View class="flex-row justify-between gap-3">
+              <Text class="text-muted-foreground" style={type("footnote")}>
+                {t("m.version")}
+              </Text>
+              <Text class="text-foreground font-mono" style={type("footnote")}>
+                {`${snapshot()?.host.versionName ?? "—"}${snapshot()?.host.debug ? " · debug" : ""}`}
+              </Text>
+            </View>
+            <View class="flex-row justify-between gap-3">
+              <Text class="text-muted-foreground" style={type("footnote")}>
+                {t("m.bridge_protocol")}
+              </Text>
+              <Text class="text-foreground font-mono" style={type("footnote")}>
+                {t("m.bridge_protocol_value", {
+                  api: `${snapshot()?.api ?? BRIDGE_API}`,
+                })}
+              </Text>
+            </View>
+          </View>
+        </View>
+      </View>
+    </Scroll>
   );
 
   return (
     <View class="flex-1 bg-background text-foreground">
-      <If when={screen() === "settings"} else={mainShell}>
+      <If
+        when={tab() === "settings"}
+        else={
+          <If when={tab() === "receive"} else={sendPage}>
+            {receivePage}
+          </If>
+        }
+      >
         {settingsPage}
       </If>
+      <TabBar tab={tab()} onTab={(next) => tab.set(next)} />
     </View>
   );
 }

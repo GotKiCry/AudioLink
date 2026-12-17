@@ -44,7 +44,7 @@ object LowLatencyPreference {
      * 读档位开关。键缺失 / 读失败一律回 [LowLatencyDefaults.DEFAULT_LOW_LATENCY]（= false 标准档）。
      *
      * 为什么 `runCatching`：SharedPreferences 在存储损坏时可能直接抛（而不只是返回默认值）。
-     * 设置读不出来**不该带走音频链路** —— 读失败按默认档处理至少可预期（与 ThemePreference.read 同一立场）。
+     * 设置读不出来**不该带走音频链路** —— 读失败按默认档处理至少可预期。
      */
     fun isEnabled(context: Context): Boolean = runCatching {
         preferences(context).getBoolean(KEY_LOW_LATENCY, LowLatencyDefaults.DEFAULT_LOW_LATENCY)

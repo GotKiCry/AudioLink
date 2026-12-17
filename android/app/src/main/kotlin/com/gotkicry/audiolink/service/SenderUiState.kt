@@ -20,7 +20,7 @@ import com.gotkicry.audiolink.capture.CaptureState
  * @param error 失败（人话）。与 [note] 分开：提示不是失败，混在一起会让用户以为出错了。
  * @param sessionDropped 上一次已知的会话已经从内核会话表里消失（断开 / 被对端关掉）。
  *   为什么不在这里写一句中文：这条提示出现在首屏，语言跟随系统时英文界面会被它拖回中文 ——
- *   所以 service 只给**事实标记**，怎么说由界面决定（`UiStrings.senderSessionDropped`）。
+ *   所以 service 只给**事实标记**，怎么说由界面决定（NSH 壳读取 `sender.sessionDropped` 呈现）。
  * @param sessionInbound 当前会话是**对方连进来的**，而不是本机 `connect()` 出去的。
  *   自动推流只服务主机方向 —— 本机主动连出去时是在当接收端，不该擅自把声音推给别人。
  * @param manualStopFor 用户**手动**停过推流的那台设备（短指纹）。规则：自动不能打脸用户。

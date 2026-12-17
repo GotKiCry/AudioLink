@@ -60,8 +60,8 @@ object PowerWhitelistProbe {
     /**
      * 只存一个布尔，所以用 SharedPreferences 而不是 DataStore。
      *
-     * 说明：项目依赖里声明了 `androidx.datastore:datastore-preferences`，但当前全仓**没有使用**
-     * （grep 零命中）；为一个"别再提示我"的开关引入 DataStore 的协程/Flow 机制不划算。
+     * 说明：`androidx.datastore:datastore-preferences` 依赖从未使用，已于 2026-12-17 随旧 Compose
+     * 清理移除；为一个"别再提示我"的开关引入 DataStore 的协程/Flow 机制不划算。
      * 将来设置项多起来了再统一，届时连这个键一起搬。
      */
     private fun preferences(context: Context) =

@@ -3,7 +3,6 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 // 发布签名：从 android/keystore.properties 读取（该文件不入库，CI 由 Secret 生成）
@@ -53,15 +52,9 @@ android {
 
         // 由 android/scripts/build-rust.ps1 生成的 Rust 内核（UniFFI 绑定 + .so）
         // 产物路径：app/src/main/jniLibs/<abi>/libaudiolink_core.so
-
-        // M2：NSH 嵌入壳开关（ShellPreference 的默认值）。默认启用 NSH NshView；
-        // 可用 -PnshShellDefault=false 构建默认走旧 Compose 界面的包做回归/回退验证。
-        // 运行时仍可在 NSH 设置页 ↔ 旧 Compose 设置页双向切换（SharedPreferences 覆盖）。
-        buildConfigField(
-            "boolean",
-            "NSH_SHELL_DEFAULT",
-            providers.gradleProperty("nshShellDefault").getOrElse("true").lowercase(),
-        )
+        //
+        // 2026-12-17：旧的 NSH_SHELL_DEFAULT / -PnshShellDefault 回退开关随旧 Compose UI
+        // 一并删除；NSH 是唯一 Android UI（见 docs/86）。
     }
 
     /**
@@ -120,7 +113,6 @@ android {
     }
 
     buildFeatures {
-        compose = true
         buildConfig = true
     }
 
@@ -154,21 +146,12 @@ android {
 }
 
 dependencies {
-    // Compose 全家桶由 BOM 统一版本（不要给 compose.* 单独写版本号）
-    val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
-    implementation(composeBom)
-    androidTestImplementation(composeBom)
-
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3")
-
-    // 以下不属于 Compose BOM 管辖，必须显式给版本号（漏写会得到 "Could not find xxx:." 这类空版本错误）
+    // 2026-12-17：旧 Compose UI 删除，Compose BOM / material3 / ui-tooling /
+    // activity-compose / lifecycle-runtime-compose 与未使用的 datastore 全部移除。
+    // Activity 只保留 ComponentActivity + enableEdgeToEdge + registerForActivityResult。
     // 版本查询日期：2026-09-11（源码：dl.google.com / repo1.maven.org 的 maven-metadata.xml）
-    implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
+    implementation("androidx.activity:activity:1.13.0")
     implementation("androidx.lifecycle:lifecycle-service:2.11.0")
-    implementation("androidx.datastore:datastore-preferences:1.2.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
 
@@ -183,7 +166,6 @@ dependencies {
     implementation(files("libs/nsh.aar"))
 
     // 注意：不引入 okhttp / ExoPlayer / AndroidAsync —— 旧版的整块 HTTP 管理面已被移除
-    debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

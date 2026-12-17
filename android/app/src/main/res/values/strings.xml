@@ -3,16 +3,10 @@
     <string name="app_name">AudioLink</string>
     <string name="notif_channel_playback">音频播放</string>
     <string name="action_stop">停止</string>
-    <string name="action_mute">静音</string>
 
-    <!-- 前台服务通知文案（M1 播放接线） -->
+    <!-- 前台服务通知的文案（M1 评测界面）；旧 Compose UI 的提示字符串已随界面删除。 -->
     <string name="notif_starting">已就绪</string>
     <string name="notif_playing_low_latency">正在低延迟播放</string>
-    <!-- %1$s = getPerformanceMode() 实测值（低延迟未生效时如实显示，不做粉饰） -->
+    <!-- %1$s = getPerformanceMode() 实际值；低延迟未生效时如实显示（不谎报）， -->
     <string name="notif_playing_fallback">正在播放（低延迟未生效：%1$s）</string>
-
-    <!-- 空态与错误文案（docs/08-ui-spec.md §4 文案规范：短句、动词开头、不用技术黑话） -->
-    <string name="empty_searching">正在搜索同一 Wi-Fi 下的设备…</string>
-    <string name="empty_none_found">未发现设备，也可以手动添加 IP</string>
-    <string name="bt_latency_warning">当前输出为蓝牙设备，延迟会显著增加（100–300 ms）。改用手机扬声器或有线耳机可达到 40–110 ms。</string>
 </resources>

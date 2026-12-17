@@ -1,8 +1,6 @@
 package com.gotkicry.audiolink.shell
 
 import android.content.Intent
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import com.gotkicry.audiolink.BuildConfig
 import com.gotkicry.audiolink.MainActivity
@@ -59,7 +57,6 @@ class NshHostBridge(
     @Volatile
     private var hostNotice: NshHostProtocol.HostNotice? = null
 
-    private val handler = Handler(Looper.getMainLooper())
     private var closed = false
 
     init {
@@ -150,7 +147,6 @@ class NshHostBridge(
 
                 is NshHostProtocol.CommandParse.Valid -> {
                     reply.resolve(execute(parsed.name, parsed.args))
-                    afterCommand(parsed.name)
                 }
             }
         } catch (error: Throwable) {
@@ -161,13 +157,6 @@ class NshHostBridge(
                     "${error.javaClass.simpleName}: ${error.message ?: "command failed"}",
                 ),
             )
-        }
-    }
-
-    private fun afterCommand(name: String) {
-        if (name == NshHostProtocol.CMD_SHELL_USE_LEGACY) {
-            // 等 reply 先送达 JS 再重建 Activity；否则旧 NshView 可能先被销毁。
-            handler.post { activity.recreate() }
         }
     }
 
@@ -223,7 +212,7 @@ class NshHostBridge(
                     }
 
                     "systemLoopback" -> {
-                        // 与旧 Compose 入口严格同序：先登记用户想要内录并补 mediaProjection
+                        // 严格保持 service 既有内录顺序：先登记用户想要内录并补 mediaProjection
                         // 前台类型位，再进系统授权页；授权回执仍由 MediaProjectionRequestActivity 送回服务。
                         AudioLinkService.setCaptureSource(appContext, CaptureSourceKind.SystemLoopback)
                         activity.startActivity(
@@ -284,11 +273,6 @@ class NshHostBridge(
 
             NshHostProtocol.CMD_DISCOVERY_REFRESH -> {
                 startDiscovery()
-                NshHostProtocol.okCommand(name)
-            }
-
-            NshHostProtocol.CMD_SHELL_USE_LEGACY -> {
-                ShellPreference.setNshEnabled(appContext, false)
                 NshHostProtocol.okCommand(name)
             }
 
