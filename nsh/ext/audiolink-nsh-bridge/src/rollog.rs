@@ -186,7 +186,7 @@ pub fn export_logs() -> LogExportResult {
     let stamp = unix_ms();
     let path = dir.join(format!("audiolink-nsh-logs-{stamp}.txt"));
     let mut out = String::new();
-    out.push_str("# AudioLink NSH log bundle\n");
+    out.push_str("# AudioLink log bundle\n");
     out.push_str(&format!("# exported_unix_ms: {stamp}\n"));
     out.push_str(&format!("# app_data_dir: {}\n", paths::nsh_app_data_dir().display()));
     out.push_str(&format!("# log_dir: {}\n\n", paths::log_dir().display()));

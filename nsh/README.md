@@ -1,4 +1,4 @@
-# AudioLink NSH (M0 prototype + M1 real core + M2 Android embedded shell + M3 Windows productization + M4 Android engine evaluation + M5 closure)
+# AudioLink (M0 prototype + M1 real core + M2 Android embedded shell + M3 Windows productization + M4 Android engine evaluation + M5 closure)
 
 This directory is the standalone **Native Shell (NSH)** app for the AudioLink
 UI migration and is the **current cross-platform shell** (Windows desktop +
@@ -25,7 +25,7 @@ untouched.
   `THIRD-PARTY-NOTICES.md` now include `nsh/ext` metadata (merged by
   `tools/license-audit.ps1`) plus the verified NSH AAR runtime component list
   (`docs/compliance/nsh-aar-components.md` + `.json`); synced to Android assets.
-- Updater cleanup: stale `.nsh-updater-old-<pid>-AudioLink NSH.exe` backups
+- Updater cleanup: stale `.nsh-updater-old-<pid>-AudioLink.exe` backups
   are removed safely at startup by the bridge (`src/maintenance.rs`), and
   `tools/package-windows.ps1` patches the generated Inno script to delete
   them on install/uninstall.
@@ -64,7 +64,7 @@ changed**. Key conclusions (details, numbers and raw evidence in
 
 The desktop entry (`App.tsx`) now has the Windows shell features needed for an
 installed product, while keeping the independent app id/display name
-`AudioLink NSH` / `com.gotkicry.audiolink.nsh` so the classic Tauri app
+`AudioLink` / `com.gotkicry.audiolink.nsh` so the classic Tauri app
 (`com.gotkicry.audiolink`) and its data are never overwritten:
 
 - **Tray / background / single instance**: `Tray.set` icon, tooltip and menu
@@ -89,7 +89,7 @@ installed product, while keeping the independent app id/display name
   in the same folder on its first logged line (warnings/errors/app console),
   so a clean run can contain only `core.log`. Settings has real `Open log
   folder` and `Export logs` actions (export writes a combined text bundle to
-  `Documents\AudioLink NSH Logs` by default; `AUDIOLINK_NSH_EXPORT_DIR`
+  `Documents\AudioLink Logs` by default; `AUDIOLINK_NSH_EXPORT_DIR`
   overrides).
 - **Own data directory only**: NSH keeps its own data directory
   (`%APPDATA%\com.gotkicry.audiolink.nsh\core`) for settings and identity.
@@ -109,7 +109,7 @@ installed product, while keeping the independent app id/display name
 - **Installer**: `pwsh nsh/tools/package-windows.ps1` wraps
   `nsh package --target windows`, adds a per-user Inno Setup 6 install to
   `PATH` when `ISCC.exe` is not found, and produces
-  `.nsh\out\AudioLink NSH-setup.exe` in addition to the unpacked directory,
+  `.nsh\out\AudioLink-setup.exe` in addition to the unpacked directory,
   `.zip`, `.iss` and update archive. The NSH installer is unsigned (no code
   signing certificate on the build machine).
 - **Settings screen** (`设置`): tray behaviour, launch at login, low latency
@@ -121,7 +121,7 @@ New optional environment variables (evidence/isolated runs):
 | Variable | Purpose |
 |---|---|
 | `AUDIOLINK_NSH_LOG_DIR` | Override the configured log directory (otherwise `nsh.json` `logDir` / `<data dir>/logs`). |
-| `AUDIOLINK_NSH_EXPORT_DIR` | Override the log export directory (default `%USERPROFILE%\Documents\AudioLink NSH Logs`). |
+| `AUDIOLINK_NSH_EXPORT_DIR` | Override the log export directory (default `%USERPROFILE%\Documents\AudioLink Logs`). |
 | `AUDIOLINK_NSH_UPDATE_URL` | Override the update manifest URL (local HTTP/HTTPS feed verification). |
 | `AUDIOLINK_NSH_AUTO_QUIT_MS` | Non-interactive evidence hook: call the normal explicit quit path after N ms. |
 | `AUDIOLINK_NSH_QUIT_AFTER_SELFTEST` | Quit via the normal explicit path after `AUDIOLINK_NSH_SELFTEST` loopback stops. |
@@ -263,12 +263,12 @@ Example reproducible real-audio run with the packaged exe:
 $env:AUDIOLINK_NSH_SELFTEST = "loopback:15"
 $env:AUDIOLINK_NSH_EVIDENCE = "<repo>\target\evidence\nsh-m1\selftest-evidence.jsonl"
 $env:AUDIOLINK_NSH_DATA_DIR = "<repo>\target\evidence\nsh-m1\selftest-data"
-& "nsh\.nsh\out\AudioLink NSH\AudioLink NSH.exe"
+& "nsh\.nsh\out\AudioLink\AudioLink.exe"
 ```
 
 ## App identity
 
-- Display name: `AudioLink NSH`
+- Display name: `AudioLink`
 - Application id: `com.gotkicry.audiolink.nsh` (deliberately different from the
   installed product `com.gotkicry.audiolink`, so it never overwrites it)
 - Android: `targetSdk 36`, `minSdk 26`, `allowBackup false`

@@ -212,7 +212,7 @@ mod updater_signature_tests {
             "notes": "test release",
             "platforms": {
                 "windows-x86_64": {
-                    "url": "AudioLink NSH-0.1.1-windows-x86_64.zip",
+                    "url": "AudioLink-0.1.1-windows-x86_64.zip",
                     "sha256": "00",
                     "size": 1
                 }
@@ -242,7 +242,7 @@ mod updater_signature_tests {
             .unwrap();
         assert_eq!(available.version, "0.1.1");
         assert_eq!(available.notes.as_deref(), Some("test release"));
-        assert!(available.url.ends_with("AudioLink NSH-0.1.1-windows-x86_64.zip"));
+        assert!(available.url.ends_with("AudioLink-0.1.1-windows-x86_64.zip"));
     }
 
     #[test]

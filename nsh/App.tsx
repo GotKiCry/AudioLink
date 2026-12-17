@@ -309,7 +309,7 @@ function App() {
   });
   const trayBroadcasting = computed(() => snapshot().broadcasting);
   const trayCanToggle = computed(() => snapshot().phase === "running");
-  const trayTooltip = computed(() => `AudioLink NSH · ${trayStatus()}`);
+  const trayTooltip = computed(() => `AudioLink · ${trayStatus()}`);
 
   effect(() => {
     const status = trayStatus();

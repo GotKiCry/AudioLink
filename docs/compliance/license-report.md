@@ -129,4 +129,4 @@
   ```
   以 `resolve.root` 为根遍历 `resolve.nodes[].deps` 得到 604 个可达 package，逐项取 `packages[]` 的 `name/version/license` 写入 `nsh-aar-components.json`。
 - AAR 自身校验：`android/app/libs/README.md`（size 81,543,765 B，SHA-256 `9fc0b637…41af7`）；符号核对证据 `target/evidence/nsh-m4/aar-inspect.txt`、`aar-heavy-components.txt`。
-- 相关但不在 AAR 内：Windows NSH 打包产物随附 `dxcompiler.dll` 及其 `dxcompiler.LICENSE-{LLVM,MIT,MS}.txt`（LLVM NCSA + Microsoft MIT；见 `nsh/.nsh/out/AudioLink NSH/`），已在 Windows 分发产物中原样附带。
+- 相关但不在 AAR 内：Windows NSH 打包产物随附 `dxcompiler.dll` 及其 `dxcompiler.LICENSE-{LLVM,MIT,MS}.txt`（LLVM NCSA + Microsoft MIT；见 `nsh/.nsh/out/AudioLink/`），已在 Windows 分发产物中原样附带。

@@ -110,7 +110,7 @@ pub fn export_dir() -> PathBuf {
     if let Ok(profile) = std::env::var("USERPROFILE")
         && !profile.trim().is_empty()
     {
-        return PathBuf::from(profile).join("Documents").join("AudioLink NSH Logs");
+        return PathBuf::from(profile).join("Documents").join("AudioLink Logs");
     }
     std::env::temp_dir().join("audiolink-nsh-logs")
 }

@@ -1,4 +1,4 @@
-// WCAG 2.x contrast check for the AudioLink NSH M0 palette.
+// WCAG 2.x contrast check for the AudioLink M0 palette.
 // Run: node nsh/tools/contrast.mjs
 function channel(hex, i) {
   const v = parseInt(hex.replace("#", "").slice(i, i + 2), 16) / 255;

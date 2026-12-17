@@ -1,4 +1,4 @@
-// Design tokens for the AudioLink NSH M0 prototype.
+// Design tokens for the AudioLink M0 prototype.
 // Color tokens live in ../theme.json; this module owns the type scale only.
 import { platform } from "nsh";
 

@@ -139,13 +139,18 @@ if ($patched) {
   }
   if ($isccExe) {
     # The generated .iss has no OutputDir; ISCC defaults to `<script dir>\Output\`.
-    # Pass /O explicitly so the patched script overwrites the
-    # `AudioLink NSH-setup.exe` that nsh package built in the output directory.
+    # Pass /O explicitly so the patched script overwrites the installer that
+    # nsh package built in the output directory (derived from OutputBaseFilename).
+    $setupName = "AudioLink-setup.exe"
+    if ($script -match '(?m)^OutputBaseFilename=(.+?)\s*$') {
+      $setupName = "$($Matches[1].Trim()).exe"
+    }
+    $setupPath = Join-Path $resolvedOut $setupName
     & $isccExe /Q "/O$resolvedOut" $iss.FullName
     if ($LASTEXITCODE -ne 0) {
       throw "ISCC failed to recompile patched installer script (exit $LASTEXITCODE): $($iss.FullName)"
     }
-    Write-Host "package-windows: recompiled patched installer $(Join-Path $resolvedOut 'AudioLink NSH-setup.exe')"
+    Write-Host "package-windows: recompiled patched installer $setupPath"
   } else {
     Write-Warning "package-windows: ISCC.exe unavailable; patched .iss written but setup.exe was not rebuilt"
   }

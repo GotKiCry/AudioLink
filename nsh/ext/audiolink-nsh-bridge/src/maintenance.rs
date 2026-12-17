@@ -2,7 +2,7 @@
 //!
 //! On Windows the NSH updater cannot delete the running old executable while
 //! replacing it; it renames the old copy to
-//! `.nsh-updater-old-<pid>-AudioLink NSH.exe` and leaves it for the next run
+//! `.nsh-updater-old-<pid>-AudioLink.exe` and leaves it for the next run
 //! (`Installation::remove_leftovers` in `nsh-updater`). NSH 0.10.0 only runs
 //! that cleanup inside `checkForUpdate`, so an installed app that never checks
 //! for updates again (or is uninstalled) keeps the ~37 MB backup forever. We
@@ -14,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Installed Windows executable name used in updater backup names.
-pub const APP_EXE_NAME: &str = "AudioLink NSH.exe";
+pub const APP_EXE_NAME: &str = "AudioLink.exe";
 const OLD_PREFIX: &str = ".nsh-updater-old-";
 
 /// Whether `name` is an NSH updater backup of `exe_name`:
@@ -67,7 +67,7 @@ pub fn cleanup_updater_backups_in(dir: &Path, exe_name: &str) -> Vec<PathBuf> {
 
 /// Startup-safe cleanup for the installed NSH app.
 ///
-/// Only acts when the running executable is `AudioLink NSH.exe`, so dev and
+/// Only acts when the running executable is `AudioLink.exe`, so dev and
 /// test runners never scan their own output directory.
 pub fn cleanup_updater_backups() -> Vec<PathBuf> {
     let Ok(exe) = std::env::current_exe() else {
@@ -94,20 +94,20 @@ mod tests {
     #[test]
     fn matches_only_exact_updater_backup_names() {
         assert!(is_old_updater_backup(
-            ".nsh-updater-old-1234-AudioLink NSH.exe",
+            ".nsh-updater-old-1234-AudioLink.exe",
             APP_EXE_NAME
         ));
         assert!(is_old_updater_backup(
-            ".nsh-updater-old-0-audiolink nsh.exe",
+            ".nsh-updater-old-0-audiolink.exe",
             APP_EXE_NAME
         ));
         // Non-numeric or missing pid must not be treated as our backup.
         assert!(!is_old_updater_backup(
-            ".nsh-updater-old-abc-AudioLink NSH.exe",
+            ".nsh-updater-old-abc-AudioLink.exe",
             APP_EXE_NAME
         ));
         assert!(!is_old_updater_backup(
-            ".nsh-updater-old--AudioLink NSH.exe",
+            ".nsh-updater-old--AudioLink.exe",
             APP_EXE_NAME
         ));
         // Another executable or a staged directory is never ours.
@@ -116,10 +116,10 @@ mod tests {
             APP_EXE_NAME
         ));
         assert!(!is_old_updater_backup(
-            ".nsh-updater-staged-1234.1-AudioLink NSH",
+            ".nsh-updater-staged-1234.1-AudioLink",
             APP_EXE_NAME
         ));
-        assert!(!is_old_updater_backup("AudioLink NSH.exe", APP_EXE_NAME));
+        assert!(!is_old_updater_backup("AudioLink.exe", APP_EXE_NAME));
     }
 
     #[test]
@@ -131,12 +131,12 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
-        let stale = dir.join(".nsh-updater-old-4242-AudioLink NSH.exe");
+        let stale = dir.join(".nsh-updater-old-4242-AudioLink.exe");
         let other_exe = dir.join(".nsh-updater-old-4242-other.exe");
-        let bad_pid = dir.join(".nsh-updater-old-abc-AudioLink NSH.exe");
-        let current = dir.join("AudioLink NSH.exe");
+        let bad_pid = dir.join(".nsh-updater-old-abc-AudioLink.exe");
+        let current = dir.join("AudioLink.exe");
         let unrelated = dir.join("settings.json");
-        let staged_dir = dir.join(".nsh-updater-old-4242-AudioLink NSH.exe.d");
+        let staged_dir = dir.join(".nsh-updater-old-4242-AudioLink.exe.d");
         for file in [&stale, &other_exe, &bad_pid, &current, &unrelated] {
             fs::write(file, b"test").unwrap();
         }

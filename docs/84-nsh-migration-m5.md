@@ -12,7 +12,7 @@
   - 扩展 `tools/license-audit.ps1`：合并 `nsh/ext/audiolink-nsh-bridge` 独立 workspace 的 `cargo metadata`（Rust 审计从 652 包变为 **839 包**）；在报告/声明末尾追加人工核对的 NSH AAR 运行时组件清单；修正 `-Notices` 同步时机（先生成后复制到 `android/app/src/main/assets/`）。
   - 结果：**Rust 839（allowed 820 / notice 19 / denied 0）、前端 154（allowed 151 / notice 3 / denied 0）、Android 114（allowed 113 / notice 1 / denied 0）**；NSH AAR 清单列出 NSH 0.10.0（Apache-2.0）、604 个可达 package 摘要（含 QuickJS-JIT / wgpu / naga / taffy / skrifa / resvg / tiny-skia / brotli / html5ever / syntect / ropey / imara-diff / vte / zstd / rustls / tokio 等）与非 Cargo 资产（KaTeX OFL-1.1 字体、emoji MIT + Unicode-3.0 数据）；**无 GPL/AGPL/SSPL 强 copyleft**；OFL-1.1 与混用表达式如实列为 `notice` 人工确认。
   - 完整组件表 `docs/compliance/nsh-aar-components.json`、摘要 `docs/compliance/nsh-aar-components.md`；`license-report.md`、`THIRD-PARTY-NOTICES.md` 与 `android/app/src/main/assets/THIRD-PARTY-NOTICES.md` 已同步（后两者 SHA-256 相同）。
-- **已知缺陷已修复**：M3 遗留：Windows 自更新后旧可执行文件备份 `.nsh-updater-old-<pid>-AudioLink NSH.exe`（约 37 MB）在卸载后残留（M3 证据 `install-uninstall-after-update.json`：卸载后安装目录仍有 `.nsh-updater-old-22620-AudioLink NSH.exe` 37,121,536 B）。M5 在 `nsh/ext/audiolink-nsh-bridge/src/maintenance.rs` 增加启动时安全清理（仅匹配本应用 exe 的精确备份名，只删普通文件，不动目录/其他文件，删除失败则下次再试），并让 `nsh/tools/package-windows.ps1` 修补 NSH 生成的 Inno `.iss`：`[InstallDelete]`/`[UninstallDelete]` 加入 `{app}\.nsh-updater-old-*`，并在 `CurUninstallStepChanged` 加入 `NshDeleteUpdaterBackups` Pascal Script（实测 Inno 6.7.3 的 `[UninstallDelete]` 通配符未删除安装后新增的该前缀文件，故用 `FindFirst`/`DeleteFile` 只删本前缀普通文件兜底），最后用 ISCC `/O<out>` 重新编译覆盖 setup（修正 ISCC 默认写到 `<script>\Output\` 的问题）。新增两个 Rust 单测；`nsh test` 32 tests（31 passed / 1 skipped）；打包后的 exe 在隔离临时目录验证可删除模拟残留；最终 setup 静默安装→放入模拟残留→静默卸载验证残留被删、非本前缀用户文件保留、旧 Tauri 未受影响。
+- **已知缺陷已修复**：M3 遗留：Windows 自更新后旧可执行文件备份 `.nsh-updater-old-<pid>-AudioLink.exe`（约 37 MB）在卸载后残留（M3 证据 `install-uninstall-after-update.json`：卸载后安装目录仍有 `.nsh-updater-old-22620-AudioLink.exe` 37,121,536 B）。M5 在 `nsh/ext/audiolink-nsh-bridge/src/maintenance.rs` 增加启动时安全清理（仅匹配本应用 exe 的精确备份名，只删普通文件，不动目录/其他文件，删除失败则下次再试），并让 `nsh/tools/package-windows.ps1` 修补 NSH 生成的 Inno `.iss`：`[InstallDelete]`/`[UninstallDelete]` 加入 `{app}\.nsh-updater-old-*`，并在 `CurUninstallStepChanged` 加入 `NshDeleteUpdaterBackups` Pascal Script（实测 Inno 6.7.3 的 `[UninstallDelete]` 通配符未删除安装后新增的该前缀文件，故用 `FindFirst`/`DeleteFile` 只删本前缀普通文件兜底），最后用 ISCC `/O<out>` 重新编译覆盖 setup（修正 ISCC 默认写到 `<script>\Output\` 的问题）。新增两个 Rust 单测；`nsh test` 32 tests（31 passed / 1 skipped）；打包后的 exe 在隔离临时目录验证可删除模拟残留；最终 setup 静默安装→放入模拟残留→静默卸载验证残留被删、非本前缀用户文件保留、旧 Tauri 未受影响。
 - **未完成/需 Owner 外部条件项绝不虚报**：Windows 代码签名证书与 signtool、生产更新公钥/签名密钥/feed/`latest.json` 发布流程、8h soak、受限未验交互（托盘菜单真实点击、键盘焦点、reduceMotion/fontScale 截图、多显示器热插拔等）、Android M2 未验项、AAR 大文件策略、NSH CI 工作流等全部列在 §5 checklist，没有标记为完成。
 - **验证结果**：NSH `check`/`test`（32 tests: 31 passed/1 skipped）、Windows 打包/安装卸载清理、许可审计、Android `testDebugUnitTest`（282 tests 全过）与 `assembleDebug` 均通过；根门禁除 `cargo nextest` 外全部通过，`nextest` 为 **587/588 通过、1 个既有 core 测试失败**（`queue_rejects_under_wifi_style_bursts`，`core` 零改动，单独复跑仍失败，详见 §4.5）。
 
@@ -25,7 +25,7 @@
 | `DESIGN.md` | frontmatter 机读 token 切换为当前 Apple 基线（`nsh/theme.json` / `nsh/src/design.ts`：`#F2F2F7/#000000` canvas、`#FFFFFF/#1C1C1E` surface、`#0071EC/#0974DF` accent、`#1B7F37/#4CD964` signal、14px card / 10px control、桌面/iOS 字号阶梯）；顶部新增“当前生效基线（NSH + Apple）”与“当前设计基线”完整章节；旧 Fluent 2 原文保留在文末“历史归档：Fluent 2 设计系统（2026-09 至 2026-12-17）”，不再声称唯一生效。 |
 | `docs/design/README.md` | 顶部明确当前基线为 NSH + apple-design-skill Apple 风格；`fluent-2.md`、`macos-hig.md`、`preview/fluent.html`、`archive/macos-preview.html` 全部标为历史归档；当前状态章节更新（旧 Fluent 2/Material 3 决策仅作历史记录）。 |
 | `docs/AGENTS.md` | 移除“`design/fluent-2.md` 是桌面外观现行规范”的过时表述，改为当前以 `DESIGN.md` 顶部 + `docs/79` §6 + `nsh/theme.json` 为准，design/ 旧稿为归档/探索。 |
-| `docs/manual/user-guide.{zh-CN,en-US}.md` | 顶部新增加粗说明：NSH Windows 安装包 `AudioLink NSH-setup.exe`（独立 AppId/数据目录）、Android 默认 NSH + 经典界面回退；旧形态表保留并指向 `docs/84`。 |
+| `docs/manual/user-guide.{zh-CN,en-US}.md` | 顶部新增加粗说明：NSH Windows 安装包 `AudioLink-setup.exe`（独立 AppId/数据目录）、Android 默认 NSH + 经典界面回退；旧形态表保留并指向 `docs/84`。 |
 
 ### 1.2 导航与当前事实
 
@@ -100,31 +100,31 @@
 
 ### 3.1 根因
 
-NSH 0.10.0 `nsh-updater` 在 Windows 替换正在运行的 `AudioLink NSH.exe` 时，先把旧 exe 重命名为 `.nsh-updater-old-<pid>-AudioLink NSH.exe`；旧进程仍占用无法立即删除。其 `Installation::remove_leftovers()` 只在后续 `checkForUpdate` 里被调用（`crates/nsh-core/src/runtime/updater.rs`），而本应用按克制策略不会启动自动检查；Inno 安装脚本只删自己安装的文件，所以更新后若未再次点“检查更新”就卸载，会残留约 37 MB 旧 exe（M3 实测见 `target/evidence/nsh-m3/install-uninstall-after-update.json`，文件 `.nsh-updater-old-22620-AudioLink NSH.exe`，37,121,536 B）。
+NSH 0.10.0 `nsh-updater` 在 Windows 替换正在运行的 `AudioLink.exe` 时，先把旧 exe 重命名为 `.nsh-updater-old-<pid>-AudioLink.exe`；旧进程仍占用无法立即删除。其 `Installation::remove_leftovers()` 只在后续 `checkForUpdate` 里被调用（`crates/nsh-core/src/runtime/updater.rs`），而本应用按克制策略不会启动自动检查；Inno 安装脚本只删自己安装的文件，所以更新后若未再次点“检查更新”就卸载，会残留约 37 MB 旧 exe（M3 实测见 `target/evidence/nsh-m3/install-uninstall-after-update.json`，文件 `.nsh-updater-old-22620-AudioLink.exe`，37,121,536 B）。
 
 ### 3.2 修复
 
 1. **启动清理（`nsh/ext/audiolink-nsh-bridge/src/maintenance.rs` + `lib.rs` `Core::start()`）**
-   - 仅当当前进程可执行文件名是 `AudioLink NSH.exe` 时执行，开发/测试 runner 不扫描输出目录。
-   - 只删除当前 exe 同目录下**普通文件**且名称精确匹配 `.nsh-updater-old-<十进制 pid>-AudioLink NSH.exe`（ASCII 大小写不敏感）的条目；不匹配 `.nsh-updater-staged-*`、目录、符号链接、其他 exe 或其他文件。删除失败（仍被占用）静默保留，下次启动再试。
+   - 仅当当前进程可执行文件名是 `AudioLink.exe` 时执行，开发/测试 runner 不扫描输出目录。
+   - 只删除当前 exe 同目录下**普通文件**且名称精确匹配 `.nsh-updater-old-<十进制 pid>-AudioLink.exe`（ASCII 大小写不敏感）的条目；不匹配 `.nsh-updater-staged-*`、目录、符号链接、其他 exe 或其他文件。删除失败（仍被占用）静默保留，下次启动再试。
    - 删除后写入 `core.log`：`updater: removed N stale updater backup(s): <names>`。
    - 注释与日志说明边界：不删除用户数据目录/旧 Tauri 目录/其他应用文件。
 2. **卸载/重装清理（`nsh/tools/package-windows.ps1`）**
    - `nsh package --target windows` 完成后，找到输出目录生成的 `.iss`，若尚未打补丁则：
      - 在 `[InstallDelete]` 与 `[UninstallDelete]` 各加入 `Type: files; Name: "{app}\.nsh-updater-old-*"`；
      - 在 `CurUninstallStepChanged` 中调用 `NshDeleteUpdaterBackups`（Pascal Script `FindFirst`/`FindNext` 枚举 `{app}\*`，只对普通文件且名称前 17 字符为 `.nsh-updater-old-` 的调用 `DeleteFile`，并通过 `Log` 写入卸载日志）。**为什么还要 Pascal 兜底**：M5 实测 Inno Setup 6.7.3 的 `[UninstallDelete]` 通配符未删除安装后新放入的 `.nsh-updater-old-*` 文件（卸载日志无对应条目），故用显式代码保证可靠；
-     - 写回 UTF-8 无 BOM `.iss`；若找到 `ISCC.exe`（用户级 Inno Setup 6 或 PATH）则以 `/Q "/O<out>"` 重新编译 `AudioLink NSH-setup.exe`（ISCC 无 `OutputDir` 时默认写到 `<脚本目录>\Output\`，必须显式 `/O` 才覆盖 nsh package 的产物），失败则使打包失败；若 ISCC 不可用则警告并保留已修补 `.iss` 供手工编译。
+     - 写回 UTF-8 无 BOM `.iss`；若找到 `ISCC.exe`（用户级 Inno Setup 6 或 PATH）则以 `/Q "/O<out>"` 重新编译 `AudioLink-setup.exe`（ISCC 无 `OutputDir` 时默认写到 `<脚本目录>\Output\`，必须显式 `/O` 才覆盖 nsh package 的产物），失败则使打包失败；若 ISCC 不可用则警告并保留已修补 `.iss` 供手工编译。
    - 只影响 NSH 安装目录下的该保留前缀普通文件；不触碰旧 Tauri 安装/数据。
 3. **测试**
    - `maintenance.rs` 两个 Rust 单测：
-     - `matches_only_exact_updater_backup_names`：匹配 `.nsh-updater-old-1234-AudioLink NSH.exe`，拒绝非数字 pid、空 pid、其他 exe、staged 目录、当前 exe 自身；
+     - `matches_only_exact_updater_backup_names`：匹配 `.nsh-updater-old-1234-AudioLink.exe`，拒绝非数字 pid、空 pid、其他 exe、staged 目录、当前 exe 自身；
      - `cleanup_removes_only_our_stale_backup_file`：在临时目录放置匹配备份/其他 exe 备份/坏 pid/当前 exe/无关 JSON/同名目录，断言只删除匹配的普通文件。
 
 ### 3.3 验证证据
 
 - Rust 单测：`maintenance::tests::{matches_only_exact_updater_backup_names, cleanup_removes_only_our_stale_backup_file}` 在 `nsh test` 中通过（见 §4.1）。
-- 便携目录启动清理实测（`target/evidence/nsh-m5/updater-cleanup-result.json`）：复制打包产物到 `target/evidence/nsh-m5/portable-cleanup/`，放入模拟 `.nsh-updater-old-4242-AudioLink NSH.exe` 与 `.nsh-updater-old-4242-other.exe`，以隔离 data/log、`AUDIOLINK_NSH_AUTO_QUIT_MS=1200` 启动打包 `AudioLink NSH.exe`：进程 exit 0；本应用备份文件已删除（`backupExists=false`）、其他 exe 备份保留（`otherExists=true`）、当前 exe 保留；`core.log` 记录 `INFO updater: removed 1 stale updater backup(s): .nsh-updater-old-4242-AudioLink NSH.exe`。
-- 安装器/卸载器实测（`target/evidence/nsh-m5/installer-cleanup-result.json`、`uninstaller-test.log`）：最终 `AudioLink NSH-setup.exe` 静默安装 exit 0；在安装目录放入两个 `.nsh-updater-old-<pid>-AudioLink NSH.exe` 与一个无关 `user-note.txt` 后静默卸载 exit 0：两个备份均被 `NshDeleteUpdaterBackups: deleted ...` 删除、`user-note.txt` 保留、安装 exe/卸载项/开始菜单快捷方式移除、旧 Tauri 目录未受影响；测试安装目录与临时文件已清理（`testInstallDirRemovedAfterCheck=true`）。
+- 便携目录启动清理实测（`target/evidence/nsh-m5/updater-cleanup-result.json`）：复制打包产物到 `target/evidence/nsh-m5/portable-cleanup/`，放入模拟 `.nsh-updater-old-4242-AudioLink.exe` 与 `.nsh-updater-old-4242-other.exe`，以隔离 data/log、`AUDIOLINK_NSH_AUTO_QUIT_MS=1200` 启动打包 `AudioLink.exe`：进程 exit 0；本应用备份文件已删除（`backupExists=false`）、其他 exe 备份保留（`otherExists=true`）、当前 exe 保留；`core.log` 记录 `INFO updater: removed 1 stale updater backup(s): .nsh-updater-old-4242-AudioLink.exe`。
+- 安装器/卸载器实测（`target/evidence/nsh-m5/installer-cleanup-result.json`、`uninstaller-test.log`）：最终 `AudioLink-setup.exe` 静默安装 exit 0；在安装目录放入两个 `.nsh-updater-old-<pid>-AudioLink.exe` 与一个无关 `user-note.txt` 后静默卸载 exit 0：两个备份均被 `NshDeleteUpdaterBackups: deleted ...` 删除、`user-note.txt` 保留、安装 exe/卸载项/开始菜单快捷方式移除、旧 Tauri 目录未受影响；测试安装目录与临时文件已清理（`testInstallDirRemovedAfterCheck=true`）。
 
 ## 4. M5 实测记录
 
@@ -144,10 +144,10 @@ NSH 0.10.0 `nsh-updater` 在 Windows 替换正在运行的 `AudioLink NSH.exe` �
 
 - 首次全量打包 `pwsh nsh/tools/package-windows.ps1`（含 release runner 重编）：**363,215 ms（6m03s）**：runner 5m31s、打包 1.4s、Inno 13.5s + 补丁后 ISCC 重编译（约 17s）；日志 `windows-package.log`。
 - 最终增量重打包（补丁脚本 `/O` 修正后）：**38,539 ms（38.5s）**，复用 release runner；日志 `windows-package-final.log`/`windows-package-summary.json`；最终产物（`artifacts.json`）：
-  - `AudioLink NSH.exe` 37,106,688 B，SHA-256 `4AE1A4D5…D54A18`；
-  - `AudioLink NSH-setup.exe` 19,112,431 B，SHA-256 `C6801D70…9668024`（**未代码签名**）；
-  - `AudioLink NSH.zip` / `AudioLink-NSH-0.1.0-windows-x86_64.zip` 25,932,029 B，SHA-256 `8D51CC01…382F700`；
-  - `AudioLink NSH.iss` 4,192 B；含 `[InstallDelete]`/`[UninstallDelete]` `.nsh-updater-old-*` 与 `NshDeleteUpdaterBackups` 代码（`iss-patch-check.txt`）。
+  - `AudioLink.exe` 37,106,688 B，SHA-256 `4AE1A4D5…D54A18`；
+  - `AudioLink-setup.exe` 19,112,431 B，SHA-256 `C6801D70…9668024`（**未代码签名**）；
+  - `AudioLink.zip` / `AudioLink-0.1.0-windows-x86_64.zip` 25,932,029 B，SHA-256 `8D51CC01…382F700`；
+  - `AudioLink.iss` 4,192 B；含 `[InstallDelete]`/`[UninstallDelete]` `.nsh-updater-old-*` 与 `NshDeleteUpdaterBackups` 代码（`iss-patch-check.txt`）。
 - 启动清理与卸载清理的实测结果见 §3.3（`updater-cleanup-result.json`、`installer-cleanup-result.json`、`uninstaller-test.log`）。测试后进程/安装目录/注册表卸载项均清理，旧 Tauri 目录仍在。
 
 ### 4.4 Android 门禁
@@ -169,7 +169,7 @@ NSH 0.10.0 `nsh-updater` 在 Windows 替换正在运行的 `AudioLink NSH.exe` �
 
 > 以下均未在 M5 中伪装完成；需证书/密钥/外部环境/Owner 决策后再做。
 
-- [ ] **Windows 代码签名**：`AudioLink NSH.exe`、`AudioLink NSH-setup.exe`、更新归档/安装器签名；需 Owner 提供 EV/OV 代码签名证书与 signtool 接入打包/发布流程；签名后安装包/SmartScreen 表现与签名后自更新未验。
+- [ ] **Windows 代码签名**：`AudioLink.exe`、`AudioLink-setup.exe`、更新归档/安装器签名；需 Owner 提供 EV/OV 代码签名证书与 signtool 接入打包/发布流程；签名后安装包/SmartScreen 表现与签名后自更新未验。
 - [ ] **生产更新公钥/签名密钥/feed**：当前 `nsh/nsh.json` 的 `updater.publicKey` 仍是开发测试公钥（对应私钥只在 gitignored `target/evidence/nsh-m3/keys/`，未入库）；`DEFAULT_UPDATE_FEED_URL` 仍是占位 URL（`.../releases/download/nsh-updates/latest.json`，未发布资产）。Owner 需离线 `nsh keygen` 生成正式密钥、替换公钥、确定 HTTPS feed 地址与 `latest.json`/`.sig`/归档发布流程，并决定是否移除 `allowHttp`。
 - [ ] **真实 GitHub Release 端到端**：正式 feed 跨版本更新未验（M3 仅本地 127.0.0.1 HTTP + 测试密钥验证正反例）。
 - [ ] **8 h soak**：Windows NSH 回环 / Android 真机长跑、内存/句柄/CPU/漂移趋势与更新后数据保留未执行（M5 未跑长时 soak）。
