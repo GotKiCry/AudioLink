@@ -980,6 +980,22 @@ fn scripted_playout_at_depth(
     local_gain: Arc<Mutex<GainState>>,
     initial_depth: usize,
 ) -> (Vec<Vec<f32>>, StreamStats) {
+    scripted_playout_with_codec_at_depth(
+        after_write,
+        writes,
+        local_gain,
+        initial_depth,
+        CodecConfig::m1_default(),
+    )
+}
+
+fn scripted_playout_with_codec_at_depth(
+    after_write: impl Fn(usize, &Sender<PlaybackFrame>) + Send + Sync + 'static,
+    writes: usize,
+    local_gain: Arc<Mutex<GainState>>,
+    initial_depth: usize,
+    config: CodecConfig,
+) -> (Vec<Vec<f32>>, StreamStats) {
     struct ScriptedSink {
         inner: audiolink_audio::NullPlayout,
         output: Arc<Mutex<Vec<Vec<f32>>>>,
@@ -1018,7 +1034,6 @@ fn scripted_playout_at_depth(
             "scripted-null"
         }
     }
-    let config = CodecConfig::m1_default();
     let (tx, rx) = crossbeam_channel::bounded(32);
     for seq in 0..initial_depth as u32 {
         tx.send(PlaybackFrame {
@@ -1053,9 +1068,10 @@ fn scripted_playout_at_depth(
         config.frame_samples(),
         8,
     )));
+    let frame_ms = u64::from(config.frame_ms);
     playout_main(
         &factory,
-        20,
+        frame_ms,
         config.interleaved_frame(),
         stats.clone(),
         None,
@@ -1115,6 +1131,69 @@ fn larger_buffer_preserves_audio_during_repeated_eighty_ms_delivery_bursts() {
             .iter()
             .flatten()
             .all(|sample| (*sample - 0.4).abs() < 1e-6)
+    );
+}
+
+/// 10 ms 帧 + 周期性 100 ms 到达停顿/突发（每 10 拍送 10 帧）：模拟真机 Codex 复现的
+/// 「队列 6→7 后 Hold 连锁掩盖 + 到达突发」场景。断言欠载与掩盖时长有界，且不因回包/
+/// 升档重复 Hold：每个缺口至多 2 帧 Hold + 真实 Missing，远低于修复前 1 Missing + 13 Hold
+/// 量级；同时检查真实帧仍持续恢复（不能被 Hold/掩盖锁死）。
+#[test]
+fn ten_ms_periodic_stall_bursts_keep_underruns_and_hold_bounded() {
+    const DEPTH: usize = 6;
+    const WRITES: usize = 80;
+    const BURSTS: usize = WRITES / 10;
+    let config = CodecConfig::m1_low_delay_tight();
+    let (output, stats) = scripted_playout_with_codec_at_depth(
+        move |count, tx| {
+            // 每 10 拍（约 100 ms）一次整批到达：10 帧（含停顿期间应到的帧）。
+            if count > 0 && count < WRITES && count % 10 == 0 {
+                let first = DEPTH + (count / 10 - 1) * 10;
+                for offset in 0..10 {
+                    tx.send(PlaybackFrame {
+                        seq: (first + offset) as u32,
+                        samples: vec![0.4; config.interleaved_frame()],
+                    })
+                    .unwrap();
+                }
+            }
+        },
+        WRITES,
+        Arc::new(Mutex::new(GainState::new(1_000))),
+        DEPTH,
+        config,
+    );
+    let real_beats = output
+        .iter()
+        .filter(|samples| samples.iter().all(|sample| (*sample - 0.4).abs() < 1e-6))
+        .count();
+    let conceal_beats = output.len() - real_beats;
+    eprintln!(
+        "10ms periodic stall: writes={} underruns={} late_drops={} conceal_beats={}",
+        output.len(),
+        stats.underruns,
+        stats.late_drops,
+        conceal_beats
+    );
+    assert_eq!(output.len(), WRITES);
+    assert!(
+        stats.underruns <= (WRITES / 4) as u32,
+        "周期性停顿下的欠载 {} 应远低于总拍数 {}",
+        stats.underruns,
+        WRITES
+    );
+    // 每个缺口结构上界：真实 Missing 拍 + 至多 2 帧 Hold；总掩盖不得超过总拍数 1/3。
+    assert!(
+        conceal_beats <= stats.underruns as usize + 2 * BURSTS,
+        "掩盖拍数 {conceal_beats} 超出「Missing + 每缺口 ≤2 帧 Hold」结构上界"
+    );
+    assert!(
+        conceal_beats <= WRITES / 3,
+        "掩盖拍数 {conceal_beats} 超出总拍数的 1/3（修复前仅首缺口就可达 13 Hold）"
+    );
+    assert!(
+        real_beats >= WRITES / 2,
+        "真实帧必须持续恢复，不能被 Hold/掩盖锁死：real={real_beats}"
     );
 }
 

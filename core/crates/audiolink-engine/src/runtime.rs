@@ -83,7 +83,7 @@ use crate::runtime::jitter::{
     AdaptiveJitterDepth, ArrivalPeakWindow, EncodedAudioPacket, INITIAL_TARGET_MS, MAX_TARGET_MS,
     MIN_TARGET_MS, PacketReorderBuffer, PlayoutDepthAction, PlayoutDepthState, ReorderBatch,
     conceal_ceiling_frames, frames_for_ms, playback_queue_frames, publish_target,
-    rescale_depth_frames,
+    rescale_depth_frames, rise_target_for_measured_gap,
 };
 use crate::runtime::nack::{
     MissingTracker, RetransmitBuffer, retransmit_request_allowed, retransmit_wait_budget,
@@ -2395,8 +2395,32 @@ async fn run_session(
                         // 背靠背到达，把它纳入会人为制造约 20 ms 的“抖动”。
                         if batch.accepted_new_seq {
                             let nominal_us = rx_state.frame_ms.saturating_mul(1_000);
-                            let jitter_us = arrival_peak
-                                .record(now, nominal_us)
+                            let arrival_interval = arrival_peak.record(now, nominal_us);
+                            if let Some(interval_us) = arrival_interval {
+                                // 相对迟到量 = 本次唯一新序号到达间隔的正向偏差。
+                                // 不等 1 Hz 聚合窗口：相对迟到立即按同一单调映射抬升目标，
+                                // 只升不降（回落交给 1 Hz 的 5 窗口稳定滞回）。
+                                let late_us = interval_us.saturating_sub(nominal_us);
+                                if late_us > 0 {
+                                    let desired = adaptive_jitter
+                                        .observe_relative_lateness(late_us, rx_state.frame_us);
+                                    let observed = jitter_depth.load(Ordering::Relaxed);
+                                    if desired > observed {
+                                        let target = publish_target(
+                                            &jitter_depth,
+                                            observed,
+                                            desired,
+                                            rx_state.frame_ms,
+                                        );
+                                        adaptive_jitter.raise_to(target);
+                                        rx_state.packet_reorder.set_target_frames(target);
+                                    } else {
+                                        // 播放线程可能已即时抬得更高：只同步控制器，不能用旧值回写。
+                                        adaptive_jitter.raise_to(observed);
+                                    }
+                                }
+                            }
+                            let jitter_us = arrival_interval
                                 .map(|interval_us| interval_us.abs_diff(nominal_us));
                             if let Some(jitter_us) = jitter_us {
                                 arrival_jitter.push(jitter_us);
@@ -5770,6 +5794,9 @@ fn playout_main(
     let mut expected_seq: Option<u32> = None;
     let mut pending: Option<PlaybackFrame> = None;
     let mut playout_gap = PlayoutGapState::default();
+    // 进入本次缺口前的目标深度：恢复时按「实测缺口（缺失拍数）+ 相对迟到量」
+    // 抬到 base + missing_beats（封顶 120 ms），不依赖下一次 1 Hz 观测。
+    let mut gap_base_target: usize = 0;
     let mut refill_after_underrun = false;
     let mut scheduled_reported = false;
     let mut mixed: Vec<f32> = Vec::new();
@@ -6129,9 +6156,26 @@ fn playout_main(
         if matches!(due, DueFrame::ReadyAfterRejectedGap(_)) {
             playout_concealer.note_discontinuity();
         }
+        // 真实恢复节拍结束一次缺口：按实际缺失拍数立即抬升目标（慢降仍交给 1 Hz 滞回）。
+        // 排播模式不参与抖动升降；`ReadyAfterRejectedGap` 是队列满拒收恢复，不归因网络抖动。
+        let recovered_gap_beats =
+            if matches!(due, DueFrame::Ready(_) | DueFrame::ReadyAfterRejectedGap(_)) {
+                playout_gap.on_ready()
+            } else {
+                0
+            };
+        if matches!(due, DueFrame::Ready(_)) && !scheduled_mode && recovered_gap_beats > 0 {
+            let desired = rise_target_for_measured_gap(
+                gap_base_target,
+                usize::try_from(recovered_gap_beats).unwrap_or(usize::MAX),
+                frame_ms_u32,
+            );
+            let _ = jitter_depth.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |depth| {
+                Some(depth.max(desired))
+            });
+        }
         match due {
             DueFrame::Ready(mut frame) | DueFrame::ReadyAfterRejectedGap(mut frame) => {
-                playout_gap.on_ready();
                 catchup_active = false;
                 let _ = playout_concealer.process_good(&mut frame.samples);
                 apply_playout_gain(&mut frame.samples, &gain_state, &local_gain_state);
@@ -6196,9 +6240,13 @@ fn playout_main(
                 // §7：排播模式下不升档 —— 升档会引入「Hold 一拍」，而那会把整条时间轴后移一帧。
                 if !scheduled_mode && gap.raise_depth {
                     let max_target = frames_for_ms(MAX_TARGET_MS, frame_ms_u32);
+                    let current = jitter_depth
+                        .load(Ordering::Relaxed)
+                        .clamp(frames_for_ms(MIN_TARGET_MS, frame_ms_u32), max_target);
+                    gap_base_target = current;
                     let _ =
                         jitter_depth.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |depth| {
-                            Some((depth + 1).min(max_target))
+                            Some(depth.saturating_add(1).min(max_target))
                         });
                     refill_after_underrun = true;
                 }
@@ -6308,6 +6356,11 @@ enum DueFrame {
 struct PlayoutGapState {
     in_gap: bool,
     empty_since: Option<Instant>,
+    /// 本次连续缺口的缺失播放拍数（`DueFrame::Missing` 次数）。
+    ///
+    /// 既用于恢复时按「实测缺口」快速抬升目标，也保证只在进入缺口的第一拍做
+    /// 1 帧即时升档（语义保持 `raise_depth`），不会每拍重复改共享目标。
+    missing_beats: u32,
 }
 
 struct PlayoutGapAction {
@@ -6316,14 +6369,19 @@ struct PlayoutGapAction {
 }
 
 impl PlayoutGapState {
-    fn on_ready(&mut self) {
+    /// 恢复（重新取到真实帧）时结束本次缺口，并返回缺口期间累计的缺失拍数。
+    fn on_ready(&mut self) -> u32 {
+        let missing_beats = self.missing_beats;
         self.in_gap = false;
         self.empty_since = None;
+        self.missing_beats = 0;
+        missing_beats
     }
 
     fn on_missing(&mut self, now: Instant, empty: bool) -> PlayoutGapAction {
         let raise_depth = !self.in_gap;
         self.in_gap = true;
+        self.missing_beats = self.missing_beats.saturating_add(1);
         let resync_cursor = if empty {
             let since = *self.empty_since.get_or_insert(now);
             now.saturating_duration_since(since) >= Duration::from_millis(CONCEAL_FADE_MS as u64)

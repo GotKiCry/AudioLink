@@ -52,6 +52,12 @@ pub(super) const DEFAULT_TARGET_MS: u64 = 40;
 pub(super) const MAX_TARGET_MS: u64 = 120;
 const FULL_REORDER_MS: u64 = 60;
 const STABLE_WINDOWS_TO_SHRINK: u32 = 5;
+/// 单次缺口 / 补水恢复的 Hold 总预算（毫秒）。
+///
+/// Hold 用掩盖静音冻结播放游标来建立余量；同一缺口若在回包、升档或 1 Hz 目标变化时
+/// 反复重置预算，会把一次欠载放大成上百毫秒的静音。预算按墙钟封顶：10 ms 档最多 2 帧，
+/// 20/40/60 ms 档最多 1 帧（满足「10–20 ms」上限，同时保留最小补水手段）。
+const HOLD_BUDGET_MS: u64 = 20;
 const REORDER_CAPACITY_MS: u64 = 60;
 /// 待播队列容量的「批量到达」余量（ms）：上限目标与重排容量之外，再留出一个 Wi-Fi 批次的洪峰。
 ///
@@ -105,6 +111,53 @@ pub(super) fn rescale_depth_frames(frames: usize, from_frame_ms: u32, to_frame_m
     frames_for_ms(depth_ms, to_frame_ms).clamp(
         frames_for_ms(MIN_TARGET_MS, to_frame_ms),
         frames_for_ms(MAX_TARGET_MS, to_frame_ms),
+    )
+}
+
+/// 抖动观测 → 目标帧数的统一单调映射。
+///
+/// - `jitter <= frame/4`：起步档（20 ms）；
+/// - `jitter <= frame`：中等抖动档（40 ms）；
+/// - `jitter > frame`：至少覆盖「迟到量向上取整到帧 + 一帧余量」，且不低于中等抖动档，
+///   封顶 120 ms。
+///
+/// 旧实现直接用 `ceil(jitter / frame) + 1`：10 ms 帧下 `jitter = 10 ms` 走 `<= frame`
+/// 分支得到 4 帧（40 ms），而 `11 ms` 只得到 3 帧（30 ms）—— 抖动更大目标反而更小。
+/// 这里把「40 ms 中档下限」纳入 `> frame` 分支，并对两档帧长都保持单调不降。
+/// 对 20 ms 帧，`ceil((jitter + frame) / frame)` 与原 `ceil(jitter / frame) + 1`
+/// 恒等（`ceil(x + 1) = ceil(x) + 1`），因此标准档既有映射完全不变。
+pub(super) fn map_jitter_frames(jitter_us: u32, frame_us: u32, frame_ms: u32) -> usize {
+    let frame_us = u64::from(frame_us.max(1));
+    let min_frames = frames_for_ms(MIN_TARGET_MS, frame_ms);
+    let default_frames = frames_for_ms(DEFAULT_TARGET_MS, frame_ms);
+    let max_frames = frames_for_ms(MAX_TARGET_MS, frame_ms);
+    let jitter_us = u64::from(jitter_us);
+    if jitter_us <= frame_us / 4 {
+        min_frames
+    } else if jitter_us <= frame_us {
+        default_frames
+    } else {
+        let headroom = jitter_us.saturating_add(frame_us).div_ceil(frame_us);
+        usize::try_from(headroom)
+            .unwrap_or(usize::MAX)
+            .max(default_frames)
+            .min(max_frames)
+    }
+}
+
+/// 播放侧按「实测缺口」快速抬升：缺口持续了 `missing_frames` 拍，说明原有目标
+/// （`base_target`）之外还多缺了这么多帧；下一次同规模停顿至少需要 `base_target + 缺拍`。
+///
+/// 先夹到该帧长的 `[20 ms, 120 ms]` 界内；调用方用原子 `max` 合并，1 Hz / 到达侧
+/// 已经给的更高目标不会被这次计算压低。
+pub(super) fn rise_target_for_measured_gap(
+    base_target: usize,
+    missing_frames: usize,
+    frame_ms: u32,
+) -> usize {
+    base_target.saturating_add(missing_frames).clamp(
+        frames_for_ms(MIN_TARGET_MS, frame_ms),
+        frames_for_ms(MAX_TARGET_MS, frame_ms),
     )
 }
 
@@ -187,27 +240,18 @@ impl AdaptiveJitterDepth {
         underruns: u32,
         frame_us: u32,
     ) -> usize {
-        let frame_us = u64::from(frame_us.max(1));
-        let min_frames = frames_for_ms(MIN_TARGET_MS, self.frame_ms);
-        let max_frames = frames_for_ms(MAX_TARGET_MS, self.frame_ms);
-        let map_jitter = |jitter: u32| {
-            if u64::from(jitter) <= frame_us / 4 {
-                min_frames
-            } else if u64::from(jitter) <= frame_us {
-                frames_for_ms(DEFAULT_TARGET_MS, self.frame_ms)
-            } else {
-                usize::try_from(u64::from(jitter).div_ceil(frame_us) + 1)
-                    .unwrap_or(usize::MAX)
-                    .min(max_frames)
-            }
-        };
+        let frame_ms = self.frame_ms;
+        let map_jitter = |jitter: u32| map_jitter_frames(jitter, frame_us, frame_ms);
         let measured = jitter_p95_us.map(map_jitter);
+        let max_frames = frames_for_ms(MAX_TARGET_MS, frame_ms);
 
         let mut wanted = measured.unwrap_or(self.target_frames);
         if let Some(peak) = burst_peak_us {
             wanted = wanted.max(map_jitter(peak));
         }
         if underruns > 0 {
+            // 欠载只阻止降档；真正的快速抬升由播放侧（实测缺口）和到达侧
+            // （相对迟到量）即时写入共享目标，然后在这里 raise_to 合并。
             wanted = wanted.max(self.target_frames);
         }
 
@@ -224,6 +268,17 @@ impl AdaptiveJitterDepth {
             self.stable_windows = 0;
         }
 
+        self.target_frames
+    }
+
+    /// 到达侧即时快升：把单个唯一新序号的**正向**到达间隔偏差（相对迟到量）按同一
+    /// 单调映射换算成目标并立即抬升；只升不降，回落仍走 1 Hz 的 5 窗口稳定滞回。
+    ///
+    /// 用于消除 1 Hz 聚合窗口的滞后：稀疏 80–120 ms 停顿在下一次 1 Hz tick 之前
+    /// 就能把目标抬高，后续包不必先欠载。
+    pub(super) fn observe_relative_lateness(&mut self, late_us: u32, frame_us: u32) -> usize {
+        let wanted = map_jitter_frames(late_us, frame_us, self.frame_ms);
+        self.raise_to(wanted);
         self.target_frames
     }
 
@@ -276,12 +331,30 @@ pub(super) enum PlayoutDepthAction {
     DropOldest(usize),
 }
 
-/// 播放线程的升档计划。按实际水位缺口补齐，最多冻结目标帧数，网络断开时也不会无限等待。
+/// 播放线程的升档计划与 Hold 预算。
+///
+/// # Hold 状态机（`recovering` / `holds_remaining`）
+///
+/// - **允许 Hold**：一次新的恢复期开始（目标升档 `requested > active`，或欠载后
+///   `refill_after_underrun` 发现可播放水位低于当前档位）时，按「目标 − 可播放连续水位」
+///   计算缺口，但一次恢复期最多只消耗 [`HOLD_BUDGET_MS`] 等值帧（10 ms 档 2 帧，
+///   20/40/60 ms 档 1 帧）。每次 Hold 消耗一帧预算，并写一拍掩盖静音、不推进游标。
+/// - **只 Play**：预算耗尽后接受未达目标的事实恢复时钟推进；稳态水位足够时只 Play；
+///   降档 `requested < active` 只允许 `DropOldest`（有积压才丢）或 Play。
+/// - **不重复累计**：同一恢复期内，`refill_after_underrun`、1 Hz 目标变化（`planned_frames`
+///   改变）都不会重新填满 `holds_remaining`，只保留剩余预算（见 `recovering`）。
+/// - **何时重置**：可播放水位重新达到当前目标（真正恢复）、降档、或稳态结算时才结束本次
+///   恢复期并清空预算；单个恢复节拍不会重置，避免回包后的下一拍又开启第二轮长 Hold。
+/// - **Mute / 静音语义**：Hold 只写引擎掩盖/静音拍，不推进真实帧游标、不计欠载反馈，
+///   增益仍由调用方既有路径应用。
 #[derive(Debug)]
 pub(super) struct PlayoutDepthState {
     active_frames: usize,
     planned_frames: usize,
     holds_remaining: usize,
+    /// 当前是否处在一次「缺口 / 升档恢复期」内。恢复期内预算只能消耗不能补充，
+    /// 直到水位真正回到目标或发生降档。
+    recovering: bool,
     frame_ms: u32,
     /// 稳态水位结算：水位首次越过「目标 + 摆幅」的时刻；回落或结算后清零。
     settle_since: Option<Instant>,
@@ -297,6 +370,7 @@ impl PlayoutDepthState {
             active_frames: initial_frames,
             planned_frames: initial_frames,
             holds_remaining: 0,
+            recovering: false,
             frame_ms: frame_ms.max(1),
             settle_since: None,
         }
@@ -307,13 +381,30 @@ impl PlayoutDepthState {
         self.active_frames
     }
 
+    /// 单次恢复期允许的 Hold 帧数上限：按墙钟封顶 10–20 ms。
+    fn hold_budget_frames(&self) -> usize {
+        frames_for_ms(HOLD_BUDGET_MS, self.frame_ms)
+    }
+
     /// 已在当前档位发生欠载时，按现有目标重新建立真实水位。
     ///
     /// 调用方只在队列重新出现数据后触发；完全断流时继续推进播放游标，不能反复补静音冻结时间轴。
+    /// 若本次缺口期间已经开过 Hold 预算（`recovering` 且预算已花掉/正在花），这里**不重置**，
+    /// 防止回包时重新累计一轮长 Hold；水位已经达到当前档位时结束恢复期。
     pub(super) fn refill_after_underrun(&mut self, buffered_frames: usize) {
-        self.planned_frames = self.active_frames;
-        self.holds_remaining = self.active_frames.saturating_sub(buffered_frames);
         self.settle_since = None;
+        if buffered_frames >= self.active_frames {
+            self.planned_frames = self.active_frames;
+            self.holds_remaining = 0;
+            self.recovering = false;
+            return;
+        }
+        if !self.recovering {
+            self.planned_frames = self.active_frames;
+            let deficit = self.active_frames.saturating_sub(buffered_frames);
+            self.holds_remaining = deficit.min(self.hold_budget_frames());
+            self.recovering = true;
+        }
     }
 
     /// 升档用有界静音建立余量；降档只在确有积压时丢最旧帧，让目标深度真实下降。
@@ -336,6 +427,7 @@ impl PlayoutDepthState {
             self.active_frames = requested_frames;
             self.planned_frames = requested_frames;
             self.holds_remaining = 0;
+            self.recovering = false;
             self.settle_since = None;
             return if drop_frames > 0 {
                 PlayoutDepthAction::DropOldest(drop_frames)
@@ -350,13 +442,17 @@ impl PlayoutDepthState {
                 if now.saturating_duration_since(since) >= SETTLE_EXCESS_WINDOW {
                     self.settle_since = None;
                     self.holds_remaining = 0;
+                    self.recovering = false;
                     return PlayoutDepthAction::DropOldest(1);
                 }
             } else {
                 self.settle_since = None;
             }
             if buffered_frames >= requested_frames {
+                // 可播放连续水位回到目标：恢复期真正结束，下一次独立缺口才有新预算。
+                self.planned_frames = requested_frames;
                 self.holds_remaining = 0;
+                self.recovering = false;
                 return PlayoutDepthAction::Play;
             }
             if self.holds_remaining > 0 {
@@ -369,11 +465,19 @@ impl PlayoutDepthState {
         self.settle_since = None;
         if requested_frames != self.planned_frames {
             self.planned_frames = requested_frames;
-            self.holds_remaining = requested_frames.saturating_sub(buffered_frames);
+            let deficit = requested_frames.saturating_sub(buffered_frames);
+            if self.recovering {
+                // 同一恢复期内目标再变（1 Hz 映射 / 播放侧升档）：只保留剩余预算，不补发。
+                self.holds_remaining = self.holds_remaining.min(deficit);
+            } else {
+                self.recovering = true;
+                self.holds_remaining = deficit.min(self.hold_budget_frames());
+            }
         }
         if buffered_frames >= requested_frames {
             self.active_frames = requested_frames;
             self.holds_remaining = 0;
+            self.recovering = false;
             return PlayoutDepthAction::Play;
         }
         if self.holds_remaining > 0 {
@@ -382,6 +486,7 @@ impl PlayoutDepthState {
         }
 
         // 网络未在预算内补齐：接受未达目标的事实并恢复时钟推进，不能把短期升档变成永久延迟。
+        // `recovering` 保持为 true 直到水位真正回到目标，避免随后每拍重新开预算。
         self.active_frames = requested_frames;
         PlayoutDepthAction::Play
     }
@@ -1028,18 +1133,16 @@ mod tests {
 
     #[test]
     fn playout_rebuffer_holds_only_the_bounded_depth_deficit() {
+        // 20 ms 档总 Hold 预算封顶 1 帧（20 ms）：即使目标一次升 2 档，也只冻结一拍。
         let now = Instant::now();
         let mut from_forty = PlayoutDepthState::new(2, 20);
-        assert_eq!(from_forty.action(3, 0, now), PlayoutDepthAction::Hold);
-        assert_eq!(from_forty.action(3, 0, now), PlayoutDepthAction::Hold);
         assert_eq!(from_forty.action(3, 0, now), PlayoutDepthAction::Hold);
         assert_eq!(from_forty.action(3, 0, now), PlayoutDepthAction::Play);
         assert_eq!(from_forty.active_frames(), 3);
 
         let mut from_twenty = PlayoutDepthState::new(1, 20);
         assert_eq!(from_twenty.action(3, 1, now), PlayoutDepthAction::Hold);
-        assert_eq!(from_twenty.action(3, 2, now), PlayoutDepthAction::Hold);
-        assert_eq!(from_twenty.action(3, 3, now), PlayoutDepthAction::Play);
+        assert_eq!(from_twenty.action(3, 2, now), PlayoutDepthAction::Play);
         assert_eq!(from_twenty.active_frames(), 3);
     }
 
@@ -1058,10 +1161,222 @@ mod tests {
         let mut state = PlayoutDepthState::new(3, 20);
         state.refill_after_underrun(1);
 
+        // 补水只允许 20 ms 档 1 帧 Hold，随后恢复 Play，不因目标已是上限而再升档。
         assert_eq!(state.action(3, 1, now), PlayoutDepthAction::Hold);
-        assert_eq!(state.action(3, 2, now), PlayoutDepthAction::Hold);
+        assert_eq!(state.action(3, 2, now), PlayoutDepthAction::Play);
         assert_eq!(state.action(3, 3, now), PlayoutDepthAction::Play);
         assert_eq!(state.active_frames(), 3);
+    }
+
+    #[test]
+    fn jitter_mapping_is_monotonic_for_ten_and_twenty_ms_frames() {
+        // 10 ms 档边界：frame/4=2.5 ms、frame=10 ms、frame+1=10.001 ms、2×frame=20 ms。
+        // 修复前 10 ms → 4 帧（40 ms），11 ms → 3 帧（30 ms），倒挂。
+        let ten = [
+            (0u32, 2usize),
+            (2_500, 2),
+            (2_501, 4),
+            (10_000, 4),
+            (10_001, 4),
+            (20_000, 4),
+            (30_000, 4),
+            (30_001, 5),
+            (100_000, 11),
+            (110_000, 12),
+            (120_000, 12),
+            (u32::MAX, 12),
+        ];
+        let mut previous = 0usize;
+        for (jitter, expected) in ten {
+            let mapped = map_jitter_frames(jitter, 10_000, 10);
+            assert_eq!(mapped, expected, "10 ms 档 jitter={jitter} µs");
+            assert!(mapped >= previous, "10 ms 映射必须单调不降");
+            previous = mapped;
+        }
+
+        // 20 ms 档既有映射保持不变：1→2→3→4→5→6，单调不降。
+        let twenty = [
+            (0u32, 1usize),
+            (5_000, 1),
+            (5_001, 2),
+            (20_000, 2),
+            (20_001, 3),
+            (40_000, 3),
+            (40_001, 4),
+            (60_000, 4),
+            (80_000, 5),
+            (100_000, 6),
+            (120_000, 6),
+            (u32::MAX, 6),
+        ];
+        let mut previous = 0usize;
+        for (jitter, expected) in twenty {
+            let mapped = map_jitter_frames(jitter, 20_000, 20);
+            assert_eq!(mapped, expected, "20 ms 档 jitter={jitter} µs");
+            assert!(mapped >= previous, "20 ms 映射必须单调不降");
+            previous = mapped;
+        }
+    }
+
+    #[test]
+    fn observe_with_peak_is_monotonic_across_jitter_range() {
+        for (frame_ms, frame_us) in [(10u32, 10_000u32), (20, 20_000)] {
+            for jitter in [
+                0u32,
+                frame_us / 4,
+                frame_us / 4 + 1,
+                frame_us,
+                frame_us + 1,
+                2 * frame_us,
+                3 * frame_us + 1,
+                5 * frame_us,
+                10 * frame_us,
+                120_000,
+                u32::MAX,
+            ] {
+                let mut depth = AdaptiveJitterDepth::new(frame_ms);
+                let target = depth.observe_with_peak(Some(jitter), Some(jitter), 0, frame_us);
+                let pure = map_jitter_frames(jitter, frame_us, frame_ms);
+                assert_eq!(target, pure, "{frame_ms} ms 档 jitter={jitter}");
+            }
+            let mut previous = 0usize;
+            for jitter in (0..=120_000u32).step_by(1_000) {
+                let mut depth = AdaptiveJitterDepth::new(frame_ms);
+                let target = depth.observe_with_peak(Some(jitter), Some(jitter), 0, frame_us);
+                assert!(
+                    target >= previous,
+                    "{frame_ms} ms observe_with_peak 单调不降：jitter={jitter} target={target} prev={previous}"
+                );
+                previous = target;
+            }
+        }
+    }
+
+    #[test]
+    fn relative_lateness_raises_immediately_and_recovers_slowly() {
+        let mut depth = AdaptiveJitterDepth::new(10);
+        assert_eq!(depth.observe_relative_lateness(80_000, 10_000), 9);
+        assert_eq!(
+            depth.target_frames, 9,
+            "80 ms 相对迟到立即抬到 9 帧（90 ms）"
+        );
+        // 稳定后仍按 5 窗口一次一帧慢降，避免来回振荡。
+        for _ in 0..STABLE_WINDOWS_TO_SHRINK - 1 {
+            assert_eq!(depth.observe(Some(0), 0, 10_000), 9);
+        }
+        assert_eq!(depth.observe(Some(0), 0, 10_000), 8);
+        // 迟到量较小（≤ frame/4）不会把已经抬高的目标压低。
+        assert_eq!(depth.observe_relative_lateness(1_000, 10_000), 8);
+        // 新的长停顿立刻再抬升并重置稳定窗口。
+        assert_eq!(depth.observe_relative_lateness(100_000, 10_000), 11);
+    }
+
+    #[test]
+    fn measured_gap_rise_covers_deficit_and_caps_at_max() {
+        assert_eq!(rise_target_for_measured_gap(6, 4, 10), 10);
+        assert_eq!(rise_target_for_measured_gap(6, 100, 10), 12);
+        assert_eq!(rise_target_for_measured_gap(1, 3, 20), 4);
+        assert_eq!(rise_target_for_measured_gap(6, 5, 20), 6);
+        // 门槛不低于最小档。
+        assert_eq!(rise_target_for_measured_gap(0, 0, 20), 1);
+        assert_eq!(rise_target_for_measured_gap(0, 0, 10), 2);
+    }
+
+    /// 直接复现 Codex 指出的 10 ms 场景：空队 → Missing 升档 6→7 → 80 ms 后回包。
+    /// 修复前：空队期间 Hold 7 帧、回包后 refill 再 Hold 6 帧，共 13 帧 ≈130 ms 掩盖。
+    /// 修复后：同一缺口的总 Hold 预算封顶 2 帧（20 ms），回包后不再开第二轮。
+    #[test]
+    fn ten_ms_gap_raise_and_refill_never_exceeds_hold_budget() {
+        let start = Instant::now();
+        let mut state = PlayoutDepthState::new(6, 10);
+
+        // 空队阶段：共享目标因 Missing 从 6 升到 7，队列里还没有任何帧。
+        let mut holds_empty = 0usize;
+        for beat in 0..12u64 {
+            match state.action(7, 0, start + Duration::from_millis(beat * 10)) {
+                PlayoutDepthAction::Hold => holds_empty += 1,
+                PlayoutDepthAction::Play => {}
+                other => panic!("空队升档不应出现 {other:?}"),
+            }
+        }
+        // 80 ms 后回包：refill_after_underrun 发现水位只有 1 帧，随后连续 10 拍仍只有 1 帧。
+        state.refill_after_underrun(1);
+        let mut holds_after_return = 0usize;
+        for beat in 0..10u64 {
+            match state.action(7, 1, start + Duration::from_millis(200 + beat * 10)) {
+                PlayoutDepthAction::Hold => holds_after_return += 1,
+                PlayoutDepthAction::Play => {}
+                other => panic!("回包恢复阶段不应出现 {other:?}"),
+            }
+        }
+        assert!(
+            holds_empty + holds_after_return <= 2,
+            "10 ms 档单缺口总 Hold 必须 ≤2 帧（20 ms）：空队 {} + 回包 {}",
+            holds_empty,
+            holds_after_return
+        );
+        assert_eq!(
+            holds_after_return, 0,
+            "空队阶段已花完 Hold 预算，回包后不得再触发第二轮 Hold"
+        );
+        assert_eq!(state.active_frames(), 7);
+    }
+
+    #[test]
+    fn refill_and_target_changes_cannot_refill_the_same_hold_budget() {
+        let start = Instant::now();
+        let mut state = PlayoutDepthState::new(6, 10);
+
+        // 第一拍 Hold 消耗 1/2 预算，此时回包并有 1 帧水位。
+        assert_eq!(
+            state.action(7, 0, start),
+            PlayoutDepthAction::Hold,
+            "第一次 Hold 允许"
+        );
+        state.refill_after_underrun(1);
+        // 1 Hz 控制器又抬了一档（7→8），同一恢复期内不得重置预算。
+        assert_eq!(
+            state.action(8, 1, start + Duration::from_millis(10)),
+            PlayoutDepthAction::Hold,
+            "剩余 1 帧预算仍可用于同一恢复期"
+        );
+        // 预算已耗尽：refill 与再次升档都不能再 Hold，也不能再触发长掩盖。
+        state.refill_after_underrun(1);
+        for (beat, requested) in [(2u64, 8usize), (3, 9), (4, 8)] {
+            assert_eq!(
+                state.action(requested, 1, start + Duration::from_millis(beat * 10)),
+                PlayoutDepthAction::Play,
+                "同一恢复期预算耗尽后只能 Play"
+            );
+        }
+    }
+
+    #[test]
+    fn full_recovery_or_downshift_resets_the_hold_episode() {
+        let start = Instant::now();
+        let mut state = PlayoutDepthState::new(2, 20);
+
+        // 第一次升档：20 ms 档 1 帧预算。
+        assert_eq!(state.action(3, 0, start), PlayoutDepthAction::Hold);
+        assert_eq!(
+            state.action(3, 0, start + Duration::from_millis(20)),
+            PlayoutDepthAction::Play
+        );
+        // 水位回到目标后才结束恢复期。
+        assert_eq!(
+            state.action(3, 3, start + Duration::from_millis(40)),
+            PlayoutDepthAction::Play
+        );
+        // 新的独立缺口/升档重新获得 1 帧预算。
+        assert_eq!(
+            state.action(4, 3, start + Duration::from_millis(60)),
+            PlayoutDepthAction::Hold
+        );
+        // 降档只走 DropOldest 并重置预算。
+        assert_eq!(
+            state.action(2, 5, start + Duration::from_millis(80)),
+            PlayoutDepthAction::DropOldest(1)
+        );
     }
 
     #[test]
