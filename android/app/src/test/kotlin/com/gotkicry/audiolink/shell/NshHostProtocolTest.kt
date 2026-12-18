@@ -46,6 +46,7 @@ class NshHostProtocolTest {
                 localGain = 1_000u,
                 rttUs = 12_000,
                 negotiatedFrameMs = 20,
+                jitterMaxMs = 250,
             ),
         ),
         captureSelection = CaptureSourceKind.SystemLoopback,
@@ -83,7 +84,6 @@ class NshHostProtocolTest {
             hosts = listOf(LanHost("HOST0001", "书房电脑", "192.168.3.10:58290", true)),
             scanning = false,
         ),
-        settings = NshHostProtocol.SettingsSnapshot(jitterPriority = "stability"),
         update = NshHostProtocol.UpdateSnapshot(
             state = "available",
             currentVersion = "1.0.2-alpha.2",
@@ -137,12 +137,16 @@ class NshHostProtocolTest {
 
         for (priority in listOf("latency", "stability")) {
             val parsed = NshHostProtocol.parseCommand(
-                mapOf("api" to 1, "cmd" to "settings.setJitterPriority", "priority" to priority),
+                mapOf(
+                    "api" to 1,
+                    "cmd" to "settings.setPeerJitterPriority",
+                    "peerIdHex" to "full-peer-hex",
+                    "priority" to priority,
+                ),
             )
-            assertEquals(
-                priority,
-                (parsed as NshHostProtocol.CommandParse.Valid).args["priority"],
-            )
+            val valid = parsed as NshHostProtocol.CommandParse.Valid
+            assertEquals(priority, valid.args["priority"])
+            assertEquals("full-peer-hex", valid.args["peerIdHex"])
         }
     }
 
@@ -183,16 +187,43 @@ class NshHostProtocolTest {
         )
         assertEquals(
             "E_INVALID_ARGS",
-            invalid(mapOf("api" to 1, "cmd" to "settings.setJitterPriority", "priority" to "stable")).code,
+            invalid(
+                mapOf(
+                    "api" to 1,
+                    "cmd" to "settings.setPeerJitterPriority",
+                    "peerIdHex" to "full-peer-hex",
+                    "priority" to "stable",
+                ),
+            ).code,
         )
         assertEquals(
             "E_INVALID_ARGS",
-            invalid(mapOf("api" to 1, "cmd" to "settings.setJitterPriority")).code,
+            invalid(
+                mapOf(
+                    "api" to 1,
+                    "cmd" to "settings.setPeerJitterPriority",
+                    "priority" to "latency",
+                ),
+            ).code,
         )
-        // 低延迟开关命令已移除，旧命令按未知命令拒绝。
+        assertEquals(
+            "E_INVALID_ARGS",
+            invalid(
+                mapOf(
+                    "api" to 1,
+                    "cmd" to "settings.setPeerJitterPriority",
+                    "peerIdHex" to "full-peer-hex",
+                ),
+            ).code,
+        )
+        // 低延迟开关与全局抖动策略命令已移除，旧命令按未知命令拒绝。
         assertEquals(
             "E_UNKNOWN_CMD",
             invalid(mapOf("api" to 1, "cmd" to "settings.setLowLatency", "enabled" to true)).code,
+        )
+        assertEquals(
+            "E_UNKNOWN_CMD",
+            invalid(mapOf("api" to 1, "cmd" to "settings.setJitterPriority", "priority" to "latency")).code,
         )
     }
 
@@ -251,6 +282,8 @@ class NshHostProtocolTest {
         assertEquals(50, peers[0]["lossPctX100"])
         assertEquals(1000, peers[0]["localGainPermille"])
         assertEquals(20, peers[0]["negotiatedFrameMs"])
+        assertEquals(250, peers[0]["jitterMaxMs"])
+        assertEquals("stability", peers[0]["jitterPriority"])
 
         @Suppress("UNCHECKED_CAST")
         val capture = state["capture"] as Map<String, Any>
@@ -283,10 +316,9 @@ class NshHostProtocolTest {
         assertEquals("available", update["state"])
         assertEquals("1.0.3", update["version"])
 
-        @Suppress("UNCHECKED_CAST")
-        val settings = state["settings"] as Map<String, Any>
-        assertEquals("stability", settings["jitterPriority"])
-        assertFalse(settings.containsKey("lowLatencyEnabled"))
+        // 全局设置对象/字段已移除：策略只挂在每个 peer 上。
+        assertFalse(state.containsKey("settings"))
+        assertFalse(state.containsKey("jitterPriority"))
         // AudioTrack 性能模式仍是只读状态字段（不是开关）。
         assertEquals(true, service["lowLatency"])
     }

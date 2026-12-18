@@ -20,9 +20,10 @@ use audiolink_types::{AudioLinkError, OpCode, StreamStats};
 use crate::payload::{
     ByePayload, ClockResultPayload, CloseStreamPayload, ErrorPayload, GroupCreatePayload,
     GroupEpochPayload, GroupJoinPayload, GroupLeavePayload, HelloAckPayload, HelloPayload,
-    OpenStreamAckPayload, OpenStreamPayload, PingPayload, SetGainPayload, SetMutePayload,
-    decode_payload, encode_payload,
+    OpenStreamAckPayload, OpenStreamPayload, PingPayload, SetGainPayload, SetJitterPolicyPayload,
+    SetMutePayload, decode_payload, encode_payload,
 };
+use crate::runtime::{MAX_JITTER_MAX_MS, MIN_JITTER_MAX_MS};
 
 /// 分发结论 —— 调用方据此决定「继续处理」还是「只是记账」。
 ///
@@ -114,6 +115,8 @@ pub enum ControlRequest {
     SetGain(SetGainPayload),
     /// `0x21` 双方：设置静音。
     SetMute(SetMutePayload),
+    /// `0x23` 双方：按通道同步接收抖动上限（`jitter_max_ms, rev`）。
+    SetJitterPolicy(SetJitterPolicyPayload),
     /// `0x30` 主机 → 接收端：时钟同步结果（对端诊断）。
     ClockResult(ClockResultPayload),
     /// `0x40` 主机 → 接收端：创建临时同步组（§7）。
@@ -148,6 +151,7 @@ impl ControlRequest {
             Self::StreamStats(_) => OpCode::StreamStats,
             Self::SetGain(_) => OpCode::SetGain,
             Self::SetMute(_) => OpCode::SetMute,
+            Self::SetJitterPolicy(_) => OpCode::SetJitterPolicy,
             Self::ClockResult(_) => OpCode::ClockResult,
             Self::GroupCreate(_) => OpCode::GroupCreate,
             Self::GroupJoin(_) => OpCode::GroupJoin,
@@ -175,6 +179,7 @@ impl ControlRequest {
             Self::StreamStats(v) => encode_payload(v),
             Self::SetGain(v) => encode_payload(v),
             Self::SetMute(v) => encode_payload(v),
+            Self::SetJitterPolicy(v) => encode_payload(v),
             Self::ClockResult(v) => encode_payload(v),
             Self::GroupCreate(v) => encode_payload(v),
             Self::GroupJoin(v) => encode_payload(v),
@@ -276,6 +281,14 @@ fn decode_control(op: OpCode, payload: &[u8]) -> Result<ControlRequest, DecodeFa
         OpCode::StreamStats => bad(decode_payload(payload)).map(ControlRequest::StreamStats),
         OpCode::SetGain => bad(decode_payload(payload)).map(ControlRequest::SetGain),
         OpCode::SetMute => bad(decode_payload(payload)).map(ControlRequest::SetMute),
+        OpCode::SetJitterPolicy => {
+            let decoded: SetJitterPolicyPayload = bad(decode_payload(payload))?;
+            let ms = u32::from(decoded.jitter_max_ms);
+            if !(MIN_JITTER_MAX_MS..=MAX_JITTER_MAX_MS).contains(&ms) {
+                return Err(DecodeFailure::BadPayload);
+            }
+            Ok(ControlRequest::SetJitterPolicy(decoded))
+        }
         OpCode::ClockResult => bad(decode_payload(payload)).map(ControlRequest::ClockResult),
         OpCode::GroupCreate => bad(decode_payload(payload)).map(ControlRequest::GroupCreate),
         OpCode::GroupJoin => bad(decode_payload(payload)).map(ControlRequest::GroupJoin),
@@ -373,6 +386,10 @@ mod tests {
             ControlRequest::SetMute(SetMutePayload {
                 stream_id: 1,
                 mute: false,
+            }),
+            ControlRequest::SetJitterPolicy(SetJitterPolicyPayload {
+                jitter_max_ms: 250,
+                rev: 7,
             }),
             ControlRequest::ClockResult(ClockResultPayload {
                 offset_us: -1_234,
@@ -508,6 +525,43 @@ mod tests {
             assert!(request.is_none(), "{op:?}");
             assert_eq!(stats.ignored_unimplemented, 1, "{op:?}");
             assert_eq!(stats.ignored_bad_payload, 0, "{op:?} 不应计成坏载荷");
+        }
+    }
+
+    #[test]
+    fn set_jitter_policy_rejects_out_of_range_cap_as_bad_payload() {
+        for invalid in [59u16, 501, 0, u16::MAX] {
+            let body = encode_payload(&SetJitterPolicyPayload {
+                jitter_max_ms: invalid,
+                rev: 1,
+            })
+            .unwrap();
+            let mut stats = DispatchStats::default();
+            let (request, outcome) =
+                dispatch_into(Some(OpCode::SetJitterPolicy), &body, &mut stats);
+            assert_eq!(outcome, DispatchOutcome::IgnoredBadPayload, "{invalid}");
+            assert!(request.is_none());
+            assert_eq!(stats.ignored_bad_payload, 1);
+        }
+        for valid in [60u16, 120, 250, 500] {
+            let body = encode_payload(&SetJitterPolicyPayload {
+                jitter_max_ms: valid,
+                rev: 1,
+            })
+            .unwrap();
+            let (request, outcome) = dispatch_into(
+                Some(OpCode::SetJitterPolicy),
+                &body,
+                &mut DispatchStats::default(),
+            );
+            assert_eq!(outcome, DispatchOutcome::Handled, "{valid}");
+            assert_eq!(
+                request,
+                Some(ControlRequest::SetJitterPolicy(SetJitterPolicyPayload {
+                    jitter_max_ms: valid,
+                    rev: 1
+                }))
+            );
         }
     }
 

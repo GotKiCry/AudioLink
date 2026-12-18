@@ -176,6 +176,22 @@ devices.direction_receive:
   en: Receiving
   zh-CN: 接收
 
+devices.jitter_policy_label:
+  en: "This device's jitter buffer policy"
+  zh-CN: "此设备的抖动缓冲策略"
+
+devices.jitter_policy_synced_hint:
+  en: "Applies only to this device and syncs to the other end automatically."
+  zh-CN: "只影响此设备，并自动同步到对端。"
+
+devices.jitter_priority_latency:
+  en: "Latency first (120 ms)"
+  zh-CN: "延迟优先（120 ms）"
+
+devices.jitter_priority_stability:
+  en: "Stability first (250 ms)"
+  zh-CN: "稳定优先（250 ms）"
+
 a11y.device_summary:
   en: "%{name}: latency %{rtt}, loss %{loss}, buffer %{buffer}, underruns %{underruns}"
   zh-CN: "%{name}：延迟 %{rtt}，丢包 %{loss}，缓冲 %{buffer}，欠载 %{underruns}"
@@ -715,8 +731,8 @@ m.settings_title:
   zh-CN: 设置
 
 m.settings_subtitle:
-  en: Jitter buffer, updates, and about
-  zh-CN: 抖动缓冲、软件更新与关于
+  en: Software updates and about
+  zh-CN: 软件更新与关于
 
 m.settings_about:
   en: About
@@ -734,13 +750,13 @@ m.bridge_protocol_value:
   en: "v%{api}"
   zh-CN: "v%{api}"
 
-m.jitter_priority_setting:
-  en: Jitter buffer priority
-  zh-CN: 抖动缓冲策略
+m.peer_jitter_policy_label:
+  en: "This device's jitter buffer priority"
+  zh-CN: "此设备的抖动缓冲策略"
 
-m.jitter_priority_hint:
-  en: "Latency first keeps the 120 ms jitter cap; Stability first raises it to 250 ms for steadier playback on jittery networks at the cost of higher latency. Switching restarts the audio engine immediately; current send/receive streams are briefly interrupted."
-  zh-CN: "延迟优先：保持低延迟，120 ms 抖动上限；稳定优先：放宽到 250 ms 抖动缓冲，网络抖动时更稳，但延迟更高。切换后自动重启音频引擎立即生效，当前发送/接收会短暂中断。"
+m.peer_jitter_policy_hint:
+  en: "Changes apply only to this device and sync to the other end automatically; no engine restart."
+  zh-CN: "只影响此设备，并自动同步到对端；不会重启音频引擎。"
 
 m.jitter_priority_latency:
   en: "Latency first (120 ms)"
@@ -865,8 +881,8 @@ settings.title:
   zh-CN: "设置"
 
 settings.subtitle:
-  en: "Tray, startup, jitter buffer, language, updates, logs and NSH data."
-  zh-CN: "托盘、开机启动、抖动缓冲、语言、更新、日志与 NSH 数据。"
+  en: "Tray, startup, language, updates, logs and NSH data."
+  zh-CN: "托盘、开机启动、语言、更新、日志与 NSH 数据。"
 
 settings.general_title:
   en: "General"
@@ -903,38 +919,6 @@ settings.autostart_loading:
 settings.autostart_error:
   en: "Startup setting failed: %{error}"
   zh-CN: "启动项设置失败：%{error}"
-
-settings.jitter_priority_title:
-  en: "Jitter buffer priority"
-  zh-CN: "抖动缓冲策略"
-
-settings.jitter_priority_body:
-  en: "Latency first keeps the 120 ms jitter cap; Stability first raises it to 250 ms for steadier playback on jittery networks at the cost of higher latency. Switching restarts the audio engine immediately; current connections and audio streams are briefly interrupted and need to reconnect afterwards."
-  zh-CN: "延迟优先：保持低延迟，120 ms 抖动上限；稳定优先：放宽到 250 ms 抖动缓冲，网络抖动时更稳，但延迟更高。切换后会自动重启音频引擎立即生效；当前连接与音频流会短暂中断，重启后需重新连接。"
-
-settings.jitter_priority_latency:
-  en: "Latency first (120 ms)"
-  zh-CN: "延迟优先（120 ms）"
-
-settings.jitter_priority_stability:
-  en: "Stability first (250 ms)"
-  zh-CN: "稳定优先（250 ms）"
-
-settings.jitter_priority_source_nsh:
-  en: "Saved in NSH settings"
-  zh-CN: "来自 NSH 设置"
-
-settings.jitter_priority_source_default:
-  en: "Default (latency first, 120 ms)"
-  zh-CN: "默认值（延迟优先，120 ms）"
-
-settings.jitter_priority_restarting:
-  en: "Restarting the audio engine to apply the setting…"
-  zh-CN: "正在重启音频引擎以应用设置…"
-
-settings.jitter_priority_restart_error:
-  en: "Engine restart failed: %{error}"
-  zh-CN: "重启音频引擎失败：%{error}"
 
 settings.language_title:
   en: "Language"

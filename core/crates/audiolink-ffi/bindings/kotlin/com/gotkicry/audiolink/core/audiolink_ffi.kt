@@ -804,6 +804,10 @@ internal open class UniffiVTableCallbackInterfacePcmPull(
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -819,7 +823,9 @@ internal open class UniffiVTableCallbackInterfacePcmPull(
 // when the library is loaded.
 internal interface IntegrityCheckingUniffiLib : Library {
     // Integrity check functions only
-    fun uniffi_audiolink_ffi_checksum_func_connect(
+    fun uniffi_audiolink_ffi_checksum_func_apply_peer_jitter_policy(
+): Short
+fun uniffi_audiolink_ffi_checksum_func_connect(
 ): Short
 fun uniffi_audiolink_ffi_checksum_func_disconnect_peer(
 ): Short
@@ -838,6 +844,8 @@ fun uniffi_audiolink_ffi_checksum_func_protocol_self_test(
 fun uniffi_audiolink_ffi_checksum_func_set_local_peer_gain(
 ): Short
 fun uniffi_audiolink_ffi_checksum_func_set_peer_gain(
+): Short
+fun uniffi_audiolink_ffi_checksum_func_set_peer_jitter_policy(
 ): Short
 fun uniffi_audiolink_ffi_checksum_func_start_send(
 ): Short
@@ -924,6 +932,8 @@ fun uniffi_audiolink_ffi_fn_init_callback_vtable_pcmfeed(`vtable`: UniffiVTableC
 ): Unit
 fun uniffi_audiolink_ffi_fn_init_callback_vtable_pcmpull(`vtable`: UniffiVTableCallbackInterfacePcmPull,
 ): Unit
+fun uniffi_audiolink_ffi_fn_func_apply_peer_jitter_policy(`peerId`: RustBuffer.ByValue,`jitterMaxMs`: Int,`rev`: Long,`originHex`: RustBuffer.ByValue,
+): Long
 fun uniffi_audiolink_ffi_fn_func_connect(`addr`: RustBuffer.ByValue,
 ): Long
 fun uniffi_audiolink_ffi_fn_func_disconnect_peer(`peerId`: RustBuffer.ByValue,
@@ -943,6 +953,8 @@ fun uniffi_audiolink_ffi_fn_func_protocol_self_test(uniffi_out_err: UniffiRustCa
 fun uniffi_audiolink_ffi_fn_func_set_local_peer_gain(`peerId`: RustBuffer.ByValue,`gain`: Float,
 ): Long
 fun uniffi_audiolink_ffi_fn_func_set_peer_gain(`peerId`: RustBuffer.ByValue,`gain`: Float,
+): Long
+fun uniffi_audiolink_ffi_fn_func_set_peer_jitter_policy(`peerId`: RustBuffer.ByValue,`jitterMaxMs`: Int,
 ): Long
 fun uniffi_audiolink_ffi_fn_func_start_send(
 ): Long
@@ -1078,6 +1090,9 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+    if (lib.uniffi_audiolink_ffi_checksum_func_apply_peer_jitter_policy() != 47777.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_audiolink_ffi_checksum_func_connect() != 36522.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1106,6 +1121,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_audiolink_ffi_checksum_func_set_peer_gain() != 11343.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_audiolink_ffi_checksum_func_set_peer_jitter_policy() != 10814.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_audiolink_ffi_checksum_func_start_send() != 53400.toShort()) {
@@ -1441,6 +1459,29 @@ public object FfiConverterInt: FfiConverter<Int, Int> {
 
     override fun write(value: Int, buf: ByteBuffer) {
         buf.putInt(value)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterULong: FfiConverter<ULong, Long> {
+    override fun lift(value: Long): ULong {
+        return value.toULong()
+    }
+
+    override fun read(buf: ByteBuffer): ULong {
+        return lift(buf.getLong())
+    }
+
+    override fun lower(value: ULong): Long {
+        return value.toLong()
+    }
+
+    override fun allocationSize(value: ULong) = 8UL
+
+    override fun write(value: ULong, buf: ByteBuffer) {
+        buf.putLong(value.toLong())
     }
 }
 
@@ -2200,7 +2241,22 @@ data class PeerView (
     /**
      * 播放管线软复位次数（docs/77 §7.6 的兜底；本轮 S1+S3 未接线，恒为 0）。
      */
-    var `playoutResets`: kotlin.UInt
+    var `playoutResets`: kotlin.UInt, 
+    /**
+     * 该通道当前生效的接收抖动上限（ms，120 = 延迟优先，250 = 稳定优先）。
+     *
+     * 由该 peer 通道的 `SET_JITTER_POLICY` 同步或本地设置决定；修改只影响本通道，
+     * 不重启引擎、不影响其他已连接设备。
+     */
+    var `jitterMaxMs`: kotlin.UInt, 
+    /**
+     * 该通道抖动策略的修订号（LWW 冲突比较第一关键字）。
+     */
+    var `jitterPolicyRev`: kotlin.ULong, 
+    /**
+     * 该通道抖动策略最后写入的来源节点（完整 hex）；无来源时 `None`。
+     */
+    var `jitterPolicyOrigin`: kotlin.String?
 ) {
     
     companion object
@@ -2230,6 +2286,9 @@ public object FfiConverterTypePeerView: FfiConverterRustBuffer<PeerView> {
             FfiConverterSequenceUInt.read(buf),
             FfiConverterUInt.read(buf),
             FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -2251,7 +2310,10 @@ public object FfiConverterTypePeerView: FfiConverterRustBuffer<PeerView> {
             FfiConverterUInt.allocationSize(value.`rejectReal`) +
             FfiConverterSequenceUInt.allocationSize(value.`holeHist`) +
             FfiConverterUInt.allocationSize(value.`queueHighWater`) +
-            FfiConverterUInt.allocationSize(value.`playoutResets`)
+            FfiConverterUInt.allocationSize(value.`playoutResets`) +
+            FfiConverterUInt.allocationSize(value.`jitterMaxMs`) +
+            FfiConverterULong.allocationSize(value.`jitterPolicyRev`) +
+            FfiConverterOptionalString.allocationSize(value.`jitterPolicyOrigin`)
     )
 
     override fun write(value: PeerView, buf: ByteBuffer) {
@@ -2273,6 +2335,9 @@ public object FfiConverterTypePeerView: FfiConverterRustBuffer<PeerView> {
             FfiConverterSequenceUInt.write(value.`holeHist`, buf)
             FfiConverterUInt.write(value.`queueHighWater`, buf)
             FfiConverterUInt.write(value.`playoutResets`, buf)
+            FfiConverterUInt.write(value.`jitterMaxMs`, buf)
+            FfiConverterULong.write(value.`jitterPolicyRev`, buf)
+            FfiConverterOptionalString.write(value.`jitterPolicyOrigin`, buf)
     }
 }
 
@@ -2726,6 +2791,38 @@ public object FfiConverterOptionalUInt: FfiConverterRustBuffer<kotlin.UInt?> {
 /**
  * @suppress
  */
+public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?> {
+    override fun read(buf: ByteBuffer): kotlin.String? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterString.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.String?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterString.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.String?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterString.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypePcmBufferState: FfiConverterRustBuffer<PcmBufferState?> {
     override fun read(buf: ByteBuffer): PcmBufferState? {
         if (buf.get().toInt() == 0) {
@@ -2906,6 +3003,27 @@ public object FfiConverterSequenceTypePeerView: FfiConverterRustBuffer<List<Peer
 
 
 
+
+        /**
+         * 把宿主侧持久化的通道抖动策略记录恢复到某个已连接对端。
+         *
+         * 恢复不改 `rev`；仅当持久化记录按 LWW **严格新于**当前会话记录时才采纳并同步一次，
+         * 相等或更旧时保持当前记录并返回当前快照供宿主覆盖旧盘。`origin_hex` 为空串表示无来源。
+         */
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+     suspend fun `applyPeerJitterPolicy`(`peerId`: kotlin.String, `jitterMaxMs`: kotlin.UInt, `rev`: kotlin.ULong, `originHex`: kotlin.String) : PeerView {
+        return uniffiRustCallAsync(
+        UniffiLib.INSTANCE.uniffi_audiolink_ffi_fn_func_apply_peer_jitter_policy(FfiConverterString.lower(`peerId`),FfiConverterUInt.lower(`jitterMaxMs`),FfiConverterULong.lower(`rev`),FfiConverterString.lower(`originHex`),),
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_audiolink_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_audiolink_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_audiolink_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypePeerView.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
 
         /**
          * 主动连接对端（FR-17 手工 IP）。成功返回对端快照。
@@ -3104,6 +3222,29 @@ public object FfiConverterSequenceTypePeerView: FfiConverterRustBuffer<List<Peer
         // lift function
         { Unit },
         
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
+        /**
+         * 本地修改某个已连接对端通道的接收抖动上限（`120` = 延迟优先，`250` = 稳定优先）。
+         *
+         * 只影响目标通道（不重启引擎、不影响其他设备），`rev += 1`、`origin = 本机 NodeId`，
+         * 并通过 `SET_JITTER_POLICY` 同步到对端；返回更新后的对端快照。对端未连接时返回明确错误
+         * （`NoPeer`）；调用方负责持久化返回快照里的 `jitter_max_ms` / `jitter_policy_rev` /
+         * `jitter_policy_origin`。
+         */
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+     suspend fun `setPeerJitterPolicy`(`peerId`: kotlin.String, `jitterMaxMs`: kotlin.UInt) : PeerView {
+        return uniffiRustCallAsync(
+        UniffiLib.INSTANCE.uniffi_audiolink_ffi_fn_func_set_peer_jitter_policy(FfiConverterString.lower(`peerId`),FfiConverterUInt.lower(`jitterMaxMs`),),
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_audiolink_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_audiolink_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_audiolink_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypePeerView.lift(it) },
         // Error FFI converter
         FfiException.ErrorHandler,
     )

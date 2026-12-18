@@ -264,6 +264,9 @@ mod tests {
         // 按设备控制（§8 的 FR-12 解锁项）：多设备界面用的就是这两个，缺了它们 Android 侧无从下手。
         "fun `stopSendTo`",
         "fun `setPeerGain`",
+        // 按通道抖动策略：本地修改与恢复持久化记录（docs/91）。
+        "fun `setPeerJitterPolicy`",
+        "fun `applyPeerJitterPolicy`",
         // T21：断连与「接收端本地每路音量」（FR-12 的另一半）同样在导出面上。
         "fun `disconnectPeer`",
         "fun `setLocalPeerGain`",

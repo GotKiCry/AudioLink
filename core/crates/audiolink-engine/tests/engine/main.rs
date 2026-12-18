@@ -28,6 +28,7 @@ mod group_multi;
 mod group_sync;
 mod group_sync_under_loss;
 mod handshake_deadline;
+mod jitter_policy_sync;
 mod jitter_priority;
 mod latency_budget;
 mod low_latency_profile;

@@ -327,6 +327,9 @@ pub enum OpCode {
     SetMute = 0x21,
     /// `0x22` 接收端 → 主机：`max_gain`（接收端限制主机可调的音量上限）。
     SetVolumeLock = 0x22,
+    /// `0x23` 双方：`jitter_max_ms, rev`（按连接通道的接收抖动上限；双向同步，
+    /// 冲突按 `(rev, origin NodeId)` LWW 收敛）。
+    SetJitterPolicy = 0x23,
     /// `0x30` 主机 → 接收端：`offset_us, drift_ppm, quality`。
     ClockResult = 0x30,
     /// `0x40` 主机 → 接收端：临时同步组创建（FR-22）。
@@ -353,7 +356,7 @@ pub enum OpCode {
 
 impl OpCode {
     /// 全部已知取值（供遍历测试与解码工具使用）。
-    pub const ALL: [OpCode; 20] = [
+    pub const ALL: [OpCode; 21] = [
         OpCode::Hello,
         OpCode::HelloAck,
         OpCode::OpenStream,
@@ -363,6 +366,7 @@ impl OpCode {
         OpCode::SetGain,
         OpCode::SetMute,
         OpCode::SetVolumeLock,
+        OpCode::SetJitterPolicy,
         OpCode::ClockResult,
         OpCode::GroupCreate,
         OpCode::GroupJoin,
@@ -388,6 +392,7 @@ impl OpCode {
             0x20 => Some(Self::SetGain),
             0x21 => Some(Self::SetMute),
             0x22 => Some(Self::SetVolumeLock),
+            0x23 => Some(Self::SetJitterPolicy),
             0x30 => Some(Self::ClockResult),
             0x40 => Some(Self::GroupCreate),
             0x41 => Some(Self::GroupJoin),
@@ -420,6 +425,7 @@ impl OpCode {
             Self::SetGain => "SET_GAIN",
             Self::SetMute => "SET_MUTE",
             Self::SetVolumeLock => "SET_VOLUME_LOCK",
+            Self::SetJitterPolicy => "SET_JITTER_POLICY",
             Self::ClockResult => "CLOCK_RESULT",
             Self::GroupCreate => "GROUP_CREATE",
             Self::GroupJoin => "GROUP_JOIN",

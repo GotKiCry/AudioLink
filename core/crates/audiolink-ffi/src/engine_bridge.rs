@@ -35,7 +35,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use audiolink_audio::CodecConfig;
-use audiolink_engine::{Engine, EngineConfig, PeerStatus};
+use audiolink_engine::{Engine, EngineConfig, PeerJitterPolicy, PeerStatus};
 use audiolink_types::{Capabilities, Caps, DEFAULT_QUIC_PORT, ErrorCode, NodeId, StreamStats};
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
@@ -183,6 +183,15 @@ pub struct PeerView {
     pub queue_high_water: u32,
     /// 播放管线软复位次数（docs/77 §7.6 的兜底；本轮 S1+S3 未接线，恒为 0）。
     pub playout_resets: u32,
+    /// 该通道当前生效的接收抖动上限（ms，120 = 延迟优先，250 = 稳定优先）。
+    ///
+    /// 由该 peer 通道的 `SET_JITTER_POLICY` 同步或本地设置决定；修改只影响本通道，
+    /// 不重启引擎、不影响其他已连接设备。
+    pub jitter_max_ms: u32,
+    /// 该通道抖动策略的修订号（LWW 冲突比较第一关键字）。
+    pub jitter_policy_rev: u64,
+    /// 该通道抖动策略最后写入的来源节点（完整 hex）；无来源时 `None`。
+    pub jitter_policy_origin: Option<String>,
 }
 
 /// 遥测快照（`telemetry()`；字段尽可能对齐桌面契约 §6 的 `TelemetryView`）。
@@ -460,6 +469,9 @@ fn peer_view(engine: &Engine, status: PeerStatus) -> PeerView {
         hole_hist: breakdown.hole_hist.to_vec(),
         queue_high_water: breakdown.queue_high_water,
         playout_resets: breakdown.playout_resets,
+        jitter_max_ms: status.jitter_max_ms,
+        jitter_policy_rev: status.jitter_policy_rev,
+        jitter_policy_origin: status.jitter_policy_origin.map(NodeId::to_hex),
     }
 }
 
@@ -674,6 +686,69 @@ pub async fn set_local_peer_gain(peer_id: String, gain: f32) -> Result<(), FfiEr
     let engine = require_engine("setLocalPeerGain")?;
     let peer = resolve_peer(&engine, &peer_id)?;
     on_runtime(async move { engine.set_local_peer_gain(peer, gain).map(|_| ()) }).await
+}
+
+/// 本地修改某个已连接对端通道的接收抖动上限（`120` = 延迟优先，`250` = 稳定优先）。
+///
+/// 只影响目标通道（不重启引擎、不影响其他设备），`rev += 1`、`origin = 本机 NodeId`，
+/// 并通过 `SET_JITTER_POLICY` 同步到对端；返回更新后的对端快照。对端未连接时返回明确错误
+/// （`NoPeer`）；调用方负责持久化返回快照里的 `jitter_max_ms` / `jitter_policy_rev` /
+/// `jitter_policy_origin`。
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn set_peer_jitter_policy(
+    peer_id: String,
+    jitter_max_ms: u32,
+) -> Result<PeerView, FfiError> {
+    let engine = require_engine("setPeerJitterPolicy")?;
+    let peer = resolve_peer(&engine, &peer_id)?;
+    on_runtime(async move {
+        engine
+            .set_peer_jitter_max_ms(peer, jitter_max_ms)
+            .await
+            .map(|_| ())
+    })
+    .await?;
+    let engine = require_engine("setPeerJitterPolicy")?;
+    peer_view_for(&engine, peer)
+}
+
+/// 把宿主侧持久化的通道抖动策略记录恢复到某个已连接对端。
+///
+/// 恢复不改 `rev`；仅当持久化记录按 LWW **严格新于**当前会话记录时才采纳并同步一次，
+/// 相等或更旧时保持当前记录并返回当前快照供宿主覆盖旧盘。`origin_hex` 为空串表示无来源。
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn apply_peer_jitter_policy(
+    peer_id: String,
+    jitter_max_ms: u32,
+    rev: u64,
+    origin_hex: String,
+) -> Result<PeerView, FfiError> {
+    let engine = require_engine("applyPeerJitterPolicy")?;
+    let peer = resolve_peer(&engine, &peer_id)?;
+    let origin = {
+        let trimmed = origin_hex.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(NodeId::from_hex(trimmed).ok_or_else(|| {
+                FfiError::invalid_argument("origin_hex must be a 64-char hex NodeId or empty")
+            })?)
+        }
+    };
+    let saved = PeerJitterPolicy {
+        jitter_max_ms,
+        rev,
+        origin,
+    };
+    on_runtime(async move {
+        engine
+            .apply_peer_jitter_policy(peer, saved)
+            .await
+            .map(|_| ())
+    })
+    .await?;
+    let engine = require_engine("applyPeerJitterPolicy")?;
+    peer_view_for(&engine, peer)
 }
 
 /// 读回本机对该设备的本地增益（**千分点**；`null` = 用户没设过，等价 1.0）。

@@ -42,9 +42,10 @@ mod kotlin_guard;
 
 pub use audio_bridge::{PcmBufferState, PcmFeed, PcmPull};
 pub use engine_bridge::{
-    EngineStartConfig, LocalStatus, PeerView, TelemetryView, connect, disconnect_peer,
-    engine_start, engine_stop, local_peer_gain, local_status, peers, set_local_peer_gain,
-    set_peer_gain, start_send, stop_send, stop_send_to, telemetry,
+    EngineStartConfig, LocalStatus, PeerView, TelemetryView, apply_peer_jitter_policy, connect,
+    disconnect_peer, engine_start, engine_stop, local_peer_gain, local_status, peers,
+    set_local_peer_gain, set_peer_gain, set_peer_jitter_policy, start_send, stop_send,
+    stop_send_to, telemetry,
 };
 pub use error::FfiError;
 pub use golden::protocol_self_test;

@@ -21,7 +21,7 @@ export const Commands = {
   peerDisconnect: "peer.disconnect",
   peerSetGain: "peer.setGain",
   peerToggleMute: "peer.toggleMute",
-  settingsSetJitterPriority: "settings.setJitterPriority",
+  settingsSetPeerJitterPriority: "settings.setPeerJitterPriority",
   updateCheck: "update.check",
   updateDownload: "update.download",
   updateInstall: "update.install",
@@ -78,6 +78,8 @@ export interface PeerState {
   rttUs: number;
   localGainPermille: number;
   negotiatedFrameMs: number;
+  jitterMaxMs: number;
+  jitterPriority: "latency" | "stability";
 }
 
 export interface CaptureState {
@@ -165,7 +167,6 @@ export interface HostSnapshot {
   sender: SenderState;
   telemetry: TelemetryState;
   discovery: DiscoveryState;
-  settings: { jitterPriority: "latency" | "stability" };
   update: UpdateState;
   hostNotice: { code: string; message: string };
 }

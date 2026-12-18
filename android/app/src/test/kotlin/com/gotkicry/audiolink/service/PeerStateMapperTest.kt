@@ -44,6 +44,23 @@ class PeerStateMapperTest {
         assertEquals(7L, peer.scheduleSlips)
         assertEquals(2L, peer.queueRejects)
         assertEquals(3L, peer.cursorCatchups)
+        assertEquals(0, peer.jitterMaxMs)
+    }
+
+    @Test
+    fun perPeerJitterCapSurvivesMapping() {
+        val peer = PeerStateMapper.peers(
+            listOf(
+                PeerSnapshot(
+                    idShort = "a255cf9c",
+                    name = "PC",
+                    addr = "192.168.3.200:63092",
+                    state = "streaming",
+                    jitterMaxMs = 250,
+                ),
+            ),
+        ).single()
+        assertEquals(250, peer.jitterMaxMs)
     }
 
     @Test

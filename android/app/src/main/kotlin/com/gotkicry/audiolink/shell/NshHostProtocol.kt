@@ -2,6 +2,7 @@ package com.gotkicry.audiolink.shell
 
 import com.gotkicry.audiolink.capture.CaptureSourceKind
 import com.gotkicry.audiolink.capture.CaptureState
+import com.gotkicry.audiolink.service.JitterPriority
 import com.gotkicry.audiolink.service.LanDiscoveryState
 import com.gotkicry.audiolink.service.PlaybackUiState
 import kotlin.math.roundToInt
@@ -38,7 +39,7 @@ object NshHostProtocol {
     const val CMD_PEER_DISCONNECT = "peer.disconnect"
     const val CMD_PEER_SET_GAIN = "peer.setGain"
     const val CMD_PEER_TOGGLE_MUTE = "peer.toggleMute"
-    const val CMD_SETTINGS_SET_JITTER_PRIORITY = "settings.setJitterPriority"
+    const val CMD_SETTINGS_SET_PEER_JITTER_PRIORITY = "settings.setPeerJitterPriority"
     const val CMD_UPDATE_CHECK = "update.check"
     const val CMD_UPDATE_DOWNLOAD = "update.download"
     const val CMD_UPDATE_INSTALL = "update.install"
@@ -48,8 +49,6 @@ object NshHostProtocol {
     const val LOCAL_GAIN_MAX_PERMILLE = 2000
 
     data class HostNotice(val code: String, val message: String = "")
-
-    data class SettingsSnapshot(val jitterPriority: String)
 
     data class UpdateSnapshot(
         val state: String,
@@ -84,7 +83,6 @@ object NshHostProtocol {
         val state: PlaybackUiState,
         val telemetry: TelemetrySnapshot?,
         val discovery: LanDiscoveryState,
-        val settings: SettingsSnapshot,
         val update: UpdateSnapshot,
         val hostNotice: HostNotice?,
         val shell: String = "nsh",
@@ -200,15 +198,20 @@ object NshHostProtocol {
                 )
             }
 
-            CMD_SETTINGS_SET_JITTER_PRIORITY -> {
+            CMD_SETTINGS_SET_PEER_JITTER_PRIORITY -> {
+                val peerId = nonEmpty("peerIdHex")
+                    ?: return CommandParse.Invalid(
+                        "E_INVALID_ARGS",
+                        "$name requires peerIdHex",
+                    )
                 val priority = (map["priority"] as? String)?.trim().orEmpty()
                 if (priority !in JITTER_PRIORITIES) {
                     return CommandParse.Invalid(
                         "E_INVALID_ARGS",
-                        "settings.setJitterPriority priority must be one of ${JITTER_PRIORITIES.joinToString("/")}",
+                        "$name priority must be one of ${JITTER_PRIORITIES.joinToString("/")}",
                     )
                 }
-                CommandParse.Valid(name, mapOf("priority" to priority))
+                CommandParse.Valid(name, mapOf("peerIdHex" to peerId, "priority" to priority))
             }
 
             else -> CommandParse.Invalid("E_UNKNOWN_CMD", "unknown command: $name")
@@ -280,6 +283,8 @@ object NshHostProtocol {
                     "rttUs" to peer.rttUs,
                     "localGainPermille" to (peer.localGain?.toInt() ?: -1),
                     "negotiatedFrameMs" to (peer.negotiatedFrameMs ?: 0),
+                    "jitterMaxMs" to peer.jitterMaxMs,
+                    "jitterPriority" to JitterPriority.fromJitterMaxMs(peer.jitterMaxMs).wire,
                 )
             },
             "peersNote" to (s.peersNote ?: ""),
@@ -338,9 +343,6 @@ object NshHostProtocol {
                 },
                 "failed" to inputs.discovery.failed,
                 "scanning" to inputs.discovery.scanning,
-            ),
-            "settings" to linkedMapOf(
-                "jitterPriority" to inputs.settings.jitterPriority,
             ),
             "update" to linkedMapOf(
                 "state" to inputs.update.state,

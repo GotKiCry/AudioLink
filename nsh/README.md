@@ -112,15 +112,16 @@ installed product, while keeping the independent app id/display name
   `.nsh\out\AudioLink-setup.exe` in addition to the unpacked directory,
   `.zip`, `.iss` and update archive. The NSH installer is unsigned (no code
   signing certificate on the build machine).
-- **Settings screen** (`设置`): tray behaviour, launch at login, jitter buffer
-  priority (`latency` default = 120 ms cap, `stability` = 250 ms cap;
-  hot-applied: switching persists `jitterPriority` in `core/settings.json`,
-  logs the new cap and restarts a running engine while leaving the UI/app
-  running; current connections/streams are briefly interrupted and the loopback
-  test peer is stopped, not auto-restarted; legacy `lowLatency` is ignored),
-  language (`Follow system` / `简体中文` / `English`), NSH data
-  directories/identity, log actions, software update. The always-on low-latency
-  profile uses 10 ms Opus frames; see `docs/90-jitter-priority.md`.
+- **Settings screen** (`设置`): tray behaviour, launch at login, language
+  (`Follow system` / `简体中文` / `English`), NSH data directories/identity,
+  log actions, software update. The always-on low-latency profile uses 10 ms
+  Opus frames. Jitter buffer priority is **per connected device**, not a
+  global setting: each device row exposes Latency first (120 ms) / Stability
+  first (250 ms), changes apply live only to that peer channel (no engine
+  restart, other devices unaffected) and sync over `SET_JITTER_POLICY`
+  (`0x23`, LWW `(rev, origin NodeId)`), persisted per peer fingerprint in
+  `core/settings.json` under `peerJitterPolicies` with legacy `jitterPriority`
+  / `lowLatency` ignored; see `docs/91-per-peer-jitter-policy.md`.
 
 New optional environment variables (evidence/isolated runs):
 
@@ -151,17 +152,17 @@ AudioTrack, MediaProjection capture and update logic through the versioned
 host channel (`nsh/src/host.ts` ↔ `android/app/src/main/kotlin/com/gotkicry/audiolink/shell/NshHostProtocol.kt`):
 
 - `audiolink.v1.state` — full snapshot: service/playback counters, engine
-  identity, peers/telemetry, capture, sender, real LAN discovery, jitter
-  priority (`settings.jitterPriority`: `latency` / `stability`; legacy
-  `lowLatencyEnabled` removed), update state and host notice. `service.lowLatency`
-  remains as a read-only AudioTrack performance-mode status.
+  identity, peers/telemetry (including per-peer `jitterMaxMs` /
+  `jitterPriority`: `latency` / `stability`; no global `settings` object),
+  capture, sender, real LAN discovery, update state and host notice.
+  `service.lowLatency` remains as a read-only AudioTrack performance-mode status.
 - `audiolink.v1.command` — `service.start/stop`, `sender.connect/startSend/stopSend`,
   `capture.select` (off/microphone/systemLoopback), peer disconnect/mute/gain,
-  `settings.setJitterPriority` with `priority: "latency" | "stability"`
-  (persists `JitterPriorityPreference`, and when the engine is active restarts
-  it on the service main thread so the new receive jitter cap 120/250 ms
-  applies immediately without stopping the foreground service/activity;
-  legacy `settings.setLowLatency` is rejected as unknown), `update.check/download/install`,
+  `settings.setPeerJitterPriority` with `peerIdHex` and `priority:
+  "latency" | "stability"` (live per-channel update + `SET_JITTER_POLICY` sync
+  to the peer; persisted per peer fingerprint by
+  `PeerJitterPolicyPreference`; legacy global `settings.setJitterPriority` and
+  `settings.setLowLatency` are rejected as unknown), `update.check/download/install`,
   `discovery.refresh`. The former `shell.useLegacy` command was removed on
   2026-12-17 together with the legacy Compose UI; `host.shell: "nsh"` stays as
   a read-only v1 state field for wire compatibility.

@@ -76,7 +76,8 @@ use crate::handshake::{Handshake, HandshakeEvent, HandshakeStep, Outgoing, Role}
 use crate::measure::MeasurementTap;
 use crate::payload::{
     CloseStreamPayload, CodecPref, GroupCreatePayload, GroupEpochPayload, GroupJoinPayload,
-    GroupLeavePayload, OpenStreamAckPayload, OpenStreamPayload, SetGainPayload, SourceKind,
+    GroupLeavePayload, OpenStreamAckPayload, OpenStreamPayload, SetGainPayload,
+    SetJitterPolicyPayload, SourceKind,
 };
 use crate::runtime::backlog::{BacklogAction, PlayoutBacklog};
 use crate::runtime::jitter::{
@@ -135,6 +136,69 @@ pub const STABLE_JITTER_MAX_MS: u32 = 250;
 pub const MIN_JITTER_MAX_MS: u32 = 60;
 /// [`EngineConfig::jitter_max_ms`] 允许的上限（ms）。
 pub const MAX_JITTER_MAX_MS: u32 = 500;
+
+/// 单个对端连接通道的抖动策略记录（`SET_JITTER_POLICY` 双向同步的本地状态）。
+///
+/// 新对端通道从 [`EngineConfig::jitter_max_ms`]（默认 120 ms）起算，`rev = 0`、`origin = None`。
+/// 本地修改时 `rev = 旧 rev + 1`、`origin = Some(本机 NodeId)`；收到远端同步且远端更新时，
+/// `origin = Some(对端 NodeId)`。冲突规则（LWW）：`rev` 高者胜；同 `rev` 时 `origin`
+/// 的 `NodeId` 大者胜（`Some` 大于 `None`，但 `rev > 0` 的记录恒有 `origin`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerJitterPolicy {
+    /// 接收抖动上限（ms），合法范围 [`MIN_JITTER_MAX_MS`]..=[`MAX_JITTER_MAX_MS`]。
+    pub jitter_max_ms: u32,
+    /// 修订号（本地每次修改 +1）。
+    pub rev: u64,
+    /// 最后写入该修订的来源节点。
+    pub origin: Option<NodeId>,
+}
+
+impl PeerJitterPolicy {
+    /// 新通道的默认记录（只影响本端当前会话；不广播，除非本地修改或恢复持久化记录）。
+    pub const fn new_default(jitter_max_ms: u32) -> Self {
+        Self {
+            jitter_max_ms,
+            rev: 0,
+            origin: None,
+        }
+    }
+}
+
+/// LWW 比较：`candidate` 是否严格新于 `current`。
+pub(crate) fn jitter_policy_is_newer(
+    candidate: &PeerJitterPolicy,
+    current: &PeerJitterPolicy,
+) -> bool {
+    if candidate.rev != current.rev {
+        return candidate.rev > current.rev;
+    }
+    match (candidate.origin, current.origin) {
+        (Some(left), Some(right)) => left > right,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+fn validate_jitter_max_ms(jitter_max_ms: u32) -> Result<(), AudioLinkError> {
+    if !(MIN_JITTER_MAX_MS..=MAX_JITTER_MAX_MS).contains(&jitter_max_ms) {
+        return Err(AudioLinkError::bad_request_owned(format!(
+            "jitter_max_ms {} is outside {}..={}",
+            jitter_max_ms, MIN_JITTER_MAX_MS, MAX_JITTER_MAX_MS
+        )));
+    }
+    Ok(())
+}
+
+fn jitter_policy_payload(
+    policy: &PeerJitterPolicy,
+) -> Result<crate::payload::SetJitterPolicyPayload, AudioLinkError> {
+    let jitter_max_ms = u16::try_from(policy.jitter_max_ms)
+        .map_err(|_| AudioLinkError::bad_request("jitter_max_ms does not fit in u16"))?;
+    Ok(crate::payload::SetJitterPolicyPayload {
+        jitter_max_ms,
+        rev: policy.rev,
+    })
+}
 
 /// §5 握手的**非配对阶段**死线：10 s（[`EngineConfig::handshake_timeout`] 的默认值）。
 ///
@@ -361,6 +425,12 @@ pub struct PeerStatus {
     /// 为什么必须出现在**快照**里：`ReconnectOk` 只活在会话状态机里，而 UI 能读到的只有
     /// `Engine::peers()` 拿到的这份快照。计数不在这里暴露，"重连成功"在界面上就没有回执。
     pub reconnects: u64,
+    /// 当前通道生效的接收抖动上限（ms，120 = 延迟优先，250 = 稳定优先）。
+    pub jitter_max_ms: u32,
+    /// 当前抖动策略修订号（LWW）。
+    pub jitter_policy_rev: u64,
+    /// 当前抖动策略最后写入的来源节点。
+    pub jitter_policy_origin: Option<NodeId>,
 }
 
 /// §13 能力协商结果（一个对端一份）。
@@ -514,6 +584,13 @@ enum SessionCommand {
         /// 完成回执。
         reply: oneshot::Sender<Result<(), AudioLinkError>>,
     },
+    /// 向对端发送本通道的抖动策略同步帧（`SET_JITTER_POLICY`）。
+    SetJitterPolicy {
+        /// 载荷（`jitter_max_ms, rev`）；origin 由对端从连接身份推断。
+        payload: SetJitterPolicyPayload,
+        /// 完成回执。
+        reply: oneshot::Sender<Result<(), AudioLinkError>>,
+    },
 }
 
 /// 会话表项：控制面与应用共享的句柄。
@@ -569,6 +646,11 @@ struct PeerSession {
     /// 用互斥量而不是原子：读它的只有快照与 UI（秒级频率），写它的只有 `OPEN_STREAM`
     /// 那一处；原子反而要为「`Option<u8>` 怎么塞进整数」编一套哨兵值，得不偿失。
     negotiated_frame_ms: Mutex<Option<u8>>,
+    /// 本通道的抖动策略记录（LWW 同步状态）。每个对端一份，多设备互不影响。
+    jitter_policy: Mutex<PeerJitterPolicy>,
+    /// 本通道当前生效的抖动上限（ms）。会话循环与播放线程每拍/每分支读取，
+    /// 本地修改或远端同步都只更新这个原子量（不重启引擎、不影响其他会话）。
+    jitter_max_ms: Arc<AtomicU32>,
 }
 
 impl PeerSession {
@@ -644,6 +726,17 @@ impl PeerSession {
                 .lock()
                 .map(|machine| machine.reconnects())
                 .unwrap_or(0),
+            jitter_max_ms: self.jitter_max_ms.load(Ordering::Relaxed),
+            jitter_policy_rev: self
+                .jitter_policy
+                .lock()
+                .map(|policy| policy.rev)
+                .unwrap_or(0),
+            jitter_policy_origin: self
+                .jitter_policy
+                .lock()
+                .ok()
+                .and_then(|policy| policy.origin),
             stats: self
                 .telemetry
                 .lock()
@@ -810,12 +903,7 @@ impl Engine {
     /// **不**自动开始监听 —— 调用方需显式 [`Engine::spawn_accept_loop`]。
     /// 让「谁在听」这件事在代码里可见，而不是藏在 `start` 的副作用里。
     pub async fn start(config: EngineConfig) -> Result<Arc<Self>, AudioLinkError> {
-        if !(MIN_JITTER_MAX_MS..=MAX_JITTER_MAX_MS).contains(&config.jitter_max_ms) {
-            return Err(AudioLinkError::bad_request_owned(format!(
-                "jitter_max_ms {} is outside {}..={}",
-                config.jitter_max_ms, MIN_JITTER_MAX_MS, MAX_JITTER_MAX_MS
-            )));
-        }
+        validate_jitter_max_ms(config.jitter_max_ms)?;
         let identity = NodeIdentity::load_or_create(&config.identity_dir, &config.node_name)
             .map_err(|e| identity_error(&e))?;
 
@@ -1279,6 +1367,115 @@ impl Engine {
                 .unwrap_or_else(|error| error.into_inner())
                 .target_x1000(),
         )
+    }
+
+    fn session_handle(&self, peer: NodeId) -> Result<Arc<PeerSession>, AudioLinkError> {
+        self.inner
+            .peers
+            .lock()
+            .ok()
+            .and_then(|peers| peers.get(&peer).cloned())
+            .ok_or_else(|| AudioLinkError::no_peer("unknown peer"))
+    }
+
+    /// 读取某个已连接对端通道当前的抖动策略记录（未连接 → `None`）。
+    pub fn peer_jitter_policy(&self, peer: NodeId) -> Option<PeerJitterPolicy> {
+        let session = self.session_handle(peer).ok()?;
+        session.jitter_policy.lock().ok().map(|policy| *policy)
+    }
+
+    /// 本地修改某个对端通道的接收抖动上限（`120` = 延迟优先，`250` = 稳定优先）。
+    ///
+    /// 只影响目标 peer 的当前会话：更新该通道的共享原子量（会话循环与播放线程下一拍读取，
+    /// 立即生效，不重启引擎、不影响其他设备），`rev += 1`、`origin = 本机 NodeId`，
+    /// 并通过 `SET_JITTER_POLICY` 同步到对端。对端未连接时返回明确错误（持久化由桥接/宿主层
+    /// 负责，并在下次连接后通过 [`Engine::apply_peer_jitter_policy`] 恢复并发送）。
+    pub async fn set_peer_jitter_max_ms(
+        &self,
+        peer: NodeId,
+        jitter_max_ms: u32,
+    ) -> Result<PeerJitterPolicy, AudioLinkError> {
+        validate_jitter_max_ms(jitter_max_ms)?;
+        let session = self.session_handle(peer)?;
+        let policy = {
+            let mut guard = session
+                .jitter_policy
+                .lock()
+                .map_err(|_| AudioLinkError::bad_request("peer jitter policy poisoned"))?;
+            if guard.jitter_max_ms == jitter_max_ms {
+                return Ok(*guard);
+            }
+            let next = PeerJitterPolicy {
+                jitter_max_ms,
+                rev: guard.rev.saturating_add(1),
+                origin: Some(self.inner.local.id),
+            };
+            *guard = next;
+            session
+                .jitter_max_ms
+                .store(jitter_max_ms, Ordering::Relaxed);
+            next
+        };
+        let snapshot = session.snapshot();
+        let _ = self
+            .inner
+            .events
+            .send(EngineEvent::PeerUpdated(Box::new(snapshot)));
+        self.send_jitter_policy(peer, jitter_policy_payload(&policy)?)
+            .await?;
+        Ok(policy)
+    }
+
+    /// 把宿主持久化的抖动策略记录恢复到某个已连接对端通道。
+    ///
+    /// 恢复本身不改 `rev`/`origin`；只有持久化记录按 LWW **严格新于**会话当前记录时才采纳、
+    /// 立即应用到该通道并发送一次同步帧；否则保持当前记录（若远端同步先到，返回当前记录供宿主
+    /// 覆盖旧盘），相等时不重发，避免每次轮询形成消息风暴。对端未连接时返回明确错误。
+    pub async fn apply_peer_jitter_policy(
+        &self,
+        peer: NodeId,
+        saved: PeerJitterPolicy,
+    ) -> Result<PeerJitterPolicy, AudioLinkError> {
+        validate_jitter_max_ms(saved.jitter_max_ms)?;
+        let session = self.session_handle(peer)?;
+        let (policy, announce) = {
+            let mut guard = session
+                .jitter_policy
+                .lock()
+                .map_err(|_| AudioLinkError::bad_request("peer jitter policy poisoned"))?;
+            if jitter_policy_is_newer(&saved, &guard) {
+                *guard = saved;
+                session
+                    .jitter_max_ms
+                    .store(saved.jitter_max_ms, Ordering::Relaxed);
+                (saved, true)
+            } else {
+                (*guard, false)
+            }
+        };
+        if !announce {
+            return Ok(policy);
+        }
+        let snapshot = session.snapshot();
+        let _ = self
+            .inner
+            .events
+            .send(EngineEvent::PeerUpdated(Box::new(snapshot)));
+        self.send_jitter_policy(peer, jitter_policy_payload(&policy)?)
+            .await?;
+        Ok(policy)
+    }
+
+    async fn send_jitter_policy(
+        &self,
+        peer: NodeId,
+        payload: SetJitterPolicyPayload,
+    ) -> Result<(), AudioLinkError> {
+        let (reply, wait) = oneshot::channel();
+        self.send_command(peer, SessionCommand::SetJitterPolicy { payload, reply })
+            .await?;
+        wait.await
+            .map_err(|_| AudioLinkError::bad_request("session task is gone"))?
     }
 
     /// §7 同步组：向某个对端广播组基准（发送方 → `GROUP_EPOCH`）。
@@ -2024,6 +2221,20 @@ async fn run_session(
     // ---------------------------------------------------------------
     // 阶段二：会话（控制面 + 音频收发 + 应用指令）
     // ---------------------------------------------------------------
+    // 连接建立后的首次同步：若本通道已有非默认策略记录（rev > 0），主动发送一次。
+    // 新会话默认 rev = 0，不发送；宿主恢复持久化记录时由 `apply_peer_jitter_policy` 发送。
+    let established_policy = session
+        .jitter_policy
+        .lock()
+        .map(|policy| *policy)
+        .unwrap_or_else(|error| *error.into_inner());
+    if established_policy.rev > 0
+        && let Ok(payload) = jitter_policy_payload(&established_policy)
+        && let Err(error) =
+            send_control(&mut control, &ControlRequest::SetJitterPolicy(payload)).await
+    {
+        tracing::warn!(%error, "发送初始 SET_JITTER_POLICY 失败");
+    }
     // ------------------------------------------------------------------
     // 接收态的「帧长派生量」：一律按**有效帧长**建，而不是本地档
     // ------------------------------------------------------------------
@@ -2046,7 +2257,7 @@ async fn run_session(
     // 从零重建；重排窗口重建后序号游标退回「下一包即基准」，与中途换档的语义一致（见
     // `PacketReorderBuffer::new` 的文档）。重建点见 `negotiate_stream_frame_ms`。
     // 初始按本地档建；`OPEN_STREAM` 协商后整体重建（理由见上面时序取舍那段）。
-    let jitter_max_ms = u64::from(inner.config.jitter_max_ms);
+    let jitter_max_ms = u64::from(session.jitter_max_ms.load(Ordering::Relaxed));
     let mut rx_state = match StreamRxState::new(codec, codec.frame_ms, jitter_max_ms) {
         Ok(state) => state,
         Err(error) => {
@@ -2097,6 +2308,23 @@ async fn run_session(
     let mut probe_deadline = tokio::time::Instant::now();
 
     loop {
+        // 本通道当前生效的抖动上限（每拍读取：本地修改/远端同步即时生效，只影响本通道）。
+        let jitter_max_ms = u64::from(session.jitter_max_ms.load(Ordering::Relaxed));
+        adaptive_jitter.set_max_target_ms(jitter_max_ms);
+        rx_state.packet_reorder.set_max_target_ms(jitter_max_ms);
+        let depth_now = jitter_depth.load(Ordering::Relaxed);
+        let depth_clamped = depth_now.clamp(
+            frames_for_ms(MIN_TARGET_MS, rx_state.frame_ms),
+            frames_for_ms(jitter_max_ms, rx_state.frame_ms),
+        );
+        if depth_clamped != depth_now {
+            let _ = jitter_depth.compare_exchange(
+                depth_now,
+                depth_clamped,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        }
         let reorder_deadline = rx_state.reorder_deadline(playback.as_ref());
         // NACK 重试由独立 deadline 驱动：可用窗口容不下往返时不挂分支，
         // 避免每次循环空转到点；next_due 在无洞/窗口过期/5 次用尽时返回 None。
@@ -2239,6 +2467,11 @@ async fn run_session(
                                 Ok(())
                             }
                         };
+                        let _ = reply.send(result);
+                    }
+                    SessionCommand::SetJitterPolicy { payload, reply } => {
+                        let request = ControlRequest::SetJitterPolicy(payload);
+                        let result = send_control(&mut control, &request).await;
                         let _ = reply.send(result);
                     }
                     SessionCommand::Shutdown => break,
@@ -2852,6 +3085,8 @@ fn create_session(
         capabilities: Mutex::new(None),
         pending_schedule: Mutex::new(None),
         negotiated_frame_ms: Mutex::new(None),
+        jitter_policy: Mutex::new(PeerJitterPolicy::new_default(inner.config.jitter_max_ms)),
+        jitter_max_ms: Arc::new(AtomicU32::new(inner.config.jitter_max_ms)),
     });
 
     let previous = inner
@@ -4777,7 +5012,7 @@ async fn handle_control(
             // （见 `negotiated_frame_ms`），绝不因此拒绝开流。
             let negotiated = negotiated_frame_ms(&open.codec_prefs, codec.frame_ms);
             let switched = negotiated != rx_state.frame_ms;
-            let jitter_max_ms = u64::from(inner.config.jitter_max_ms);
+            let jitter_max_ms = u64::from(session.jitter_max_ms.load(Ordering::Relaxed));
             {
                 let previous_frame_ms = rx_state.frame_ms;
                 match rx_state.retarget(*codec, negotiated, jitter_max_ms) {
@@ -5025,6 +5260,65 @@ async fn handle_control(
                 let gain = if payload.mute { 0.0 } else { 1.0 };
                 // 50 ms 渐变：静音/恢复都不该有咔哒声。
                 let _ = handle.set_gain(gain, 50, codec.frame_ms);
+            }
+        }
+
+        ControlRequest::SetJitterPolicy(payload) => {
+            // 按连接通道双向同步：origin 由已认证连接的对端 NodeId 推断。
+            let remote = PeerJitterPolicy {
+                jitter_max_ms: u32::from(payload.jitter_max_ms),
+                rev: payload.rev,
+                origin: Some(session.id),
+            };
+            let (current, remote_wins) = {
+                let mut guard = match session.jitter_policy.lock() {
+                    Ok(guard) => guard,
+                    Err(error) => error.into_inner(),
+                };
+                let current = *guard;
+                if jitter_policy_is_newer(&remote, &current) {
+                    *guard = remote;
+                    session
+                        .jitter_max_ms
+                        .store(remote.jitter_max_ms, Ordering::Relaxed);
+                    (current, true)
+                } else {
+                    (current, false)
+                }
+            };
+            if remote_wins {
+                let current_ms = u64::from(remote.jitter_max_ms);
+                let max_frames = frames_for_ms(current_ms, rx_state.frame_ms);
+                let min_frames = frames_for_ms(MIN_TARGET_MS, rx_state.frame_ms);
+                let depth_now = jitter_depth.load(Ordering::Relaxed);
+                let clamped = depth_now.clamp(min_frames, max_frames);
+                if clamped != depth_now {
+                    let _ = jitter_depth.compare_exchange(
+                        depth_now,
+                        clamped,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    );
+                }
+                adaptive_jitter.set_max_target_ms(current_ms);
+                rx_state.packet_reorder.set_max_target_ms(current_ms);
+                tracing::info!(
+                    peer = %session.id.short(),
+                    jitter_max_ms = remote.jitter_max_ms,
+                    rev = remote.rev,
+                    "SET_JITTER_POLICY：已应用对端同步的通道抖动上限"
+                );
+                let _ = inner
+                    .events
+                    .send(EngineEvent::PeerUpdated(Box::new(session.snapshot())));
+            } else if jitter_policy_is_newer(&current, &remote) {
+                // 本地记录更新：回发一次本地状态帮助对端收敛；相等则忽略，避免消息风暴。
+                if let Ok(payload) = jitter_policy_payload(&current)
+                    && let Err(error) =
+                        send_control(control, &ControlRequest::SetJitterPolicy(payload)).await
+                {
+                    tracing::warn!(%error, "回发本地 SET_JITTER_POLICY 失败");
+                }
             }
         }
 
@@ -5403,7 +5697,8 @@ fn acquire_playout_mixer(
         &mut slot,
         format,
         codec.frame_samples(),
-        u64::from(inner.config.jitter_max_ms),
+        // 队列/混音器容量按允许的最大上限一次分配：运行中按 peer 从 120 调到 250 不重建队列。
+        u64::from(MAX_JITTER_MAX_MS),
     )?;
     {
         let mut guard = slot.mixer.lock().unwrap_or_else(|e| e.into_inner());
@@ -5625,9 +5920,13 @@ fn spawn_playout_thread(
     };
 
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), AudioLinkError>>();
-    let jitter_max_ms = u64::from(inner.config.jitter_max_ms);
-    let (frame_tx, frame_rx) =
-        crossbeam_channel::bounded(playback_queue_frames(codec.frame_ms, jitter_max_ms));
+    let jitter_max_ms = Arc::clone(&session.jitter_max_ms);
+    // 队列容量按允许的最大上限（500 ms）一次分配：运行中按 peer 动态调整上限（120 ↔ 250）
+    // 不需要重建队列；实际生效上限由 playout_main / 会话循环每拍读取当前 peer 值控制。
+    let (frame_tx, frame_rx) = crossbeam_channel::bounded(playback_queue_frames(
+        codec.frame_ms,
+        u64::from(MAX_JITTER_MAX_MS),
+    ));
     let rejected_marks = Arc::new(RejectedMarks::new());
     let thread_rejected_marks = Arc::clone(&rejected_marks);
     let stop = new_stop_flag();
@@ -5786,7 +6085,7 @@ fn playout_main(
     tap: Option<Arc<MeasurementTap>>,
     stop: Arc<AtomicBool>,
     jitter_depth: Arc<AtomicUsize>,
-    jitter_max_ms: u64,
+    jitter_max_ms: Arc<AtomicU32>,
     sync: PlayoutSyncHandle,
     events: broadcast::Sender<EngineEvent>,
     // M2：这一段静音账挂在哪个对端名下（事件带 id，多对端下不串流）。
@@ -5844,10 +6143,11 @@ fn playout_main(
     let period = Duration::from_millis(frame_ms);
     let silence = vec![0f32; pcm_len];
     let mut primed = false;
+    let initial_jitter_max_ms = u64::from(jitter_max_ms.load(Ordering::Relaxed));
     let mut depth_state = PlayoutDepthState::new(
         jitter_depth.load(Ordering::Relaxed),
         frame_ms_u32,
-        jitter_max_ms,
+        initial_jitter_max_ms,
     );
     let mut backlog = PlayoutBacklog::default();
     let mut next_write = Instant::now();
@@ -5864,6 +6164,9 @@ fn playout_main(
     let mut catchup_active = false;
 
     'playout: while !stop.load(Ordering::Relaxed) {
+        // 每个播放拍读取该通道当前生效的抖动上限（120 ↔ 250 动态生效，只影响本通道）。
+        let jitter_max_ms = u64::from(jitter_max_ms.load(Ordering::Relaxed));
+        depth_state.set_max_target_ms(jitter_max_ms);
         if primed && let Ok(mut state) = sync.lock() {
             state.next_tick = Some(next_write);
         }

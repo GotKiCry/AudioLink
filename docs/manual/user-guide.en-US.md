@@ -77,6 +77,7 @@ Discovery uses UDP 58280; audio connections use UDP 58290 by default. Manual add
 | Set the other side volume | The volume slider (0-200%); changes ramp over about 200 ms |
 | Connect several devices | The desktop shell currently sends to one device at a time. Pause, then choose "Resume streaming" on another device row |
 | Receive | Nothing to do: playback starts when the other side starts streaming |
+| Per-device jitter policy | Choose on each connected device row: Latency first (default, 120 ms jitter cap) or Stability first (250 ms cap, steadier on weak Wi-Fi at the cost of higher latency). A change affects only that device, syncs to the other end automatically (both ends show the same state), never restarts the engine and leaves other devices untouched; saved per device identity across reconnects/restarts |
 
 The sidebar contains sharing controls and the audio source. The main area shows your address and connected devices.
 Expand "Listen to another device" to connect to another host. "Waiting for a device" means no audio is being sent;
@@ -106,7 +107,6 @@ captures what that device is currently playing.
 |---|---|
 | **Stream automatically when a device connects** | On by default; turn off to start manually. Manual pause is independent of this preference |
 | **Interface language** | 中文 / English, applied immediately and remembered across restarts |
-| **Jitter buffer priority** | Latency first (default, 120 ms jitter cap) or Stability first (250 ms cap, steadier on weak Wi-Fi at the cost of higher latency). Switching restarts the audio engine immediately; current connections and streams are briefly interrupted and need to reconnect |
 | **Start on sign-in** | Launch with Windows |
 | **Reconnect to the last device on launch** | Only remembers addresses that **connected successfully**; failures stay silent and show a short status hint |
 

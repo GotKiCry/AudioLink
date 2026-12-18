@@ -331,6 +331,20 @@ impl AdaptiveJitterDepth {
         self.frame_ms = frame_ms;
         self.stable_windows = 0;
     }
+
+    /// 按通道动态调整抖动上限（ms）：下调时立即把控制器目标夹到新上限，
+    /// 上调时保留当前目标（后续观测/快升可按新上限升高）。
+    pub(super) fn set_max_target_ms(&mut self, max_target_ms: u64) {
+        if max_target_ms == self.max_target_ms {
+            return;
+        }
+        self.max_target_ms = max_target_ms;
+        let max_frames = frames_for_ms(max_target_ms, self.frame_ms);
+        if self.target_frames > max_frames {
+            self.target_frames = max_frames;
+            self.stable_windows = 0;
+        }
+    }
 }
 
 /// 仅当共享目标仍是控制器观察到的旧值时发布决策。
@@ -404,6 +418,12 @@ impl PlayoutDepthState {
             max_target_ms,
             settle_since: None,
         }
+    }
+
+    /// 动态调整该通道的抖动上限（ms）。下调时 `action` 会把
+    /// `requested_frames` 夹到新上限并按既有 `DropOldest` 语义收缩积压。
+    pub(super) fn set_max_target_ms(&mut self, max_target_ms: u64) {
+        self.max_target_ms = max_target_ms;
     }
 
     #[cfg(test)]
@@ -583,6 +603,15 @@ impl PacketReorderBuffer {
             max_target_ms,
             retransmit_grace: Duration::ZERO,
             gap_since: None,
+        }
+    }
+
+    /// 动态调整该通道的抖动上限（ms），供按 peer 热更新时夹取 `target_frames`。
+    pub(super) fn set_max_target_ms(&mut self, max_target_ms: u64) {
+        self.max_target_ms = max_target_ms;
+        let max_frames = frames_for_ms(max_target_ms, self.frame_ms);
+        if self.target_frames > max_frames {
+            self.target_frames = max_frames;
         }
     }
 
@@ -1685,5 +1714,35 @@ mod tests {
             push(&mut buffer, 1, start + Duration::from_millis(26)).late_drops,
             1
         );
+    }
+
+    #[test]
+    fn runtime_limit_updates_clamp_or_allow_without_rebuilding() {
+        // 上调：控制器/重排窗/播放状态可使用新上限。
+        let mut depth = AdaptiveJitterDepth::new(10, DEFAULT_MAX_TARGET_MS);
+        depth.set_max_target_ms(STABLE_MAX_TARGET_MS);
+        depth.raise_to(25);
+        assert_eq!(depth.target_frames, 25);
+        // 下调：目标立即夹回新上限；播放状态在下一拍按既有 DropOldest 语义收缩。
+        depth.set_max_target_ms(DEFAULT_MAX_TARGET_MS);
+        assert_eq!(depth.target_frames, 12);
+
+        let mut reorder =
+            PacketReorderBuffer::new(Duration::from_millis(10), DEFAULT_MAX_TARGET_MS);
+        reorder.set_max_target_ms(STABLE_MAX_TARGET_MS);
+        reorder.set_target_frames(25);
+        assert_eq!(reorder.target_frames, 25);
+        reorder.set_max_target_ms(DEFAULT_MAX_TARGET_MS);
+        assert_eq!(reorder.target_frames, 12);
+
+        let now = Instant::now();
+        let mut playout = PlayoutDepthState::new(25, 10, STABLE_MAX_TARGET_MS);
+        playout.set_max_target_ms(DEFAULT_MAX_TARGET_MS);
+        assert_eq!(
+            playout.action(12, 30, now),
+            PlayoutDepthAction::DropOldest(13),
+            "下调上限后只丢掉超过新上限的积压帧"
+        );
+        assert_eq!(playout.active_frames(), 12);
     }
 }

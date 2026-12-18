@@ -183,6 +183,10 @@ function makePeer(
     scheduleSlips: 0,
     queueRejects: 0,
     streamId: 1,
+    jitterMaxMs: 120,
+    jitterPriority: "latency",
+    jitterPolicyRev: 0,
+    jitterPolicyOrigin: "",
     ...overrides,
   };
 }
@@ -198,7 +202,6 @@ function makeSnapshot(peers: Peer[], overrides: Partial<Snapshot> = {}): Snapsho
     lanAddr: "192.168.3.10:58290",
     protoVersion: "0x0201",
     codecSummary: "48 kHz · 2 ch · Opus 160 kbps · 10 ms",
-    jitterMaxMs: 120,
     captureBackend: "wasapi-loopback",
     playoutBackend: "wasapi-render",
     captureDevice: "",
@@ -297,9 +300,6 @@ function stubCore(snapshot: Snapshot) {
         logDir: "C:\\test\\logs",
         coreLogFile: "C:\\test\\logs\\core.log",
         nshLogFile: "C:\\test\\logs\\app.log",
-        jitterPriority: "latency",
-        jitterPrioritySource: "default",
-        jitterMaxMs: 120,
         identityPresent: true,
         identityIdShort: "NODE0001",
         updateFeedUrl: "",
@@ -765,13 +765,16 @@ test("settings screen shows tray, startup, logs, NSH data and update states", as
   await app.press("text:设置");
   await app.waitFor("text:关闭到托盘");
   expect(app.texts()).toContain("开机自启");
-  expect(app.texts()).toContain("抖动缓冲策略");
-  expect(app.texts()).toContain("延迟优先（120 ms）");
-  expect(app.texts()).toContain("稳定优先（250 ms）");
-  expect(app.texts().some((text) => text.includes("120 ms") && text.includes("250 ms"))).toBe(true);
-  expect(app.texts().some((text) => text.includes("切换后会自动重启音频引擎立即生效"))).toBe(true);
+  // Global jitter policy block is gone; jitter policy lives on each connected device row.
+  expect(app.texts()).not.toContain("抖动缓冲策略");
+  expect(app.texts()).not.toContain("延迟优先（120 ms）");
+  expect(app.texts()).not.toContain("稳定优先（250 ms）");
+  expect(app.accessibility("id:jitter-priority-latency")).toBeNull();
+  expect(app.accessibility("id:jitter-priority-stability")).toBeNull();
   expect(app.texts()).not.toContain("低延迟模式");
   expect("setLowLatency" in Core).toBe(false);
+  expect("setJitterPriority" in Core).toBe(false);
+  expect("setPeerJitterPriority" in Core).toBe(true);
   expect(app.texts()).toContain("软件更新");
   expect(app.texts()).toContain("打开日志目录");
   expect(app.texts()).toContain("导出日志");
@@ -781,14 +784,12 @@ test("settings screen shows tray, startup, logs, NSH data and update states", as
   expect(app.texts().some((text) => text.includes("旧 Tauri") || text.includes("旧版身份"))).toBe(false);
   expect(app.texts()).not.toContain("导入旧版身份到 NSH");
   const settings = Core.settings();
-  expect(settings.jitterPriority === "latency" || settings.jitterPriority === "stability").toBe(true);
-  expect(settings.jitterMaxMs === 120 || settings.jitterMaxMs === 250).toBe(true);
-  expect(settings.jitterPrioritySource === "legacy-tauri-import").toBe(false);
   const keys = Object.keys(settings);
   expect(keys).not.toContain("lowLatency");
   expect(keys).not.toContain("lowLatencySource");
-  expect(keys).toContain("jitterPriority");
-  expect(keys).toContain("jitterMaxMs");
+  expect(keys).not.toContain("jitterPriority");
+  expect(keys).not.toContain("jitterPrioritySource");
+  expect(keys).not.toContain("jitterMaxMs");
   expect(keys).not.toContain("legacyDir");
   expect(keys).not.toContain("legacyExists");
   expect(keys).not.toContain("legacyHasSettings");
@@ -819,7 +820,72 @@ test("settings screen shows tray, startup, logs, NSH data and update states", as
   expect(app.texts().some((text) => text.includes("audiolink-nsh-logs-"))).toBe(true);
 });
 
-test("switching jitter priority restarts the running core engine and applies 120/250 ms cap", async () => {
+test("per-device jitter selectors show each peer's own 120/250 state without a global setting", async () => {
+  const peerA = makePeer(
+    {
+      idShort: "AAAA1111BBBB2222",
+      idHex: "AAAA1111BBBB2222AAAA1111BBBB2222",
+      name: "客厅音箱",
+      addr: "192.168.3.21:58290",
+    },
+    {
+      streaming: true,
+      sending: true,
+      jitterMaxMs: 120,
+      jitterPriority: "latency",
+      jitterPolicyRev: 1,
+      jitterPolicyOrigin: "NODE0001FFFF0001",
+    },
+  );
+  const peerB = makePeer(
+    {
+      idShort: "CCCC3333DDDD4444",
+      idHex: "CCCC3333DDDD4444CCCC3333DDDD4444",
+      name: "书房手机",
+      addr: "192.168.3.42:58290",
+    },
+    {
+      streaming: true,
+      sending: false,
+      jitterMaxMs: 250,
+      jitterPriority: "stability",
+      jitterPolicyRev: 3,
+      jitterPolicyOrigin: "CCCC3333DDDD4444CCCC3333DDDD4444",
+    },
+  );
+  const snapshot = makeSnapshot([peerA, peerB]);
+  const app = await open("./App.tsx", {
+    platform: "windows",
+    width: 1100,
+    height: 720,
+    locale: "zh-CN",
+    modules: stubCore(snapshot),
+  });
+
+  await app.waitFor("text:客厅音箱");
+  await app.waitFor("text:书房手机");
+  const latencyA = app.accessibility("id:peer-jitter-policy-AAAA1111BBBB2222-latency");
+  const stabilityA = app.accessibility("id:peer-jitter-policy-AAAA1111BBBB2222-stability");
+  const latencyB = app.accessibility("id:peer-jitter-policy-CCCC3333DDDD4444-latency");
+  const stabilityB = app.accessibility("id:peer-jitter-policy-CCCC3333DDDD4444-stability");
+  expect(latencyA).not.toBeNull();
+  expect(stabilityA).not.toBeNull();
+  expect(latencyB).not.toBeNull();
+  expect(stabilityB).not.toBeNull();
+  expect(latencyA!.role).toBe("radio");
+  expect(stabilityB!.role).toBe("radio");
+  // Peer A is latency-first, peer B is stability-first: selections stay per row.
+  expect(latencyA!.selected).toBe(true);
+  expect(stabilityA!.selected).toBe(false);
+  expect(latencyB!.selected).toBe(false);
+  expect(stabilityB!.selected).toBe(true);
+  expect(app.texts()).toContain("此设备的抖动缓冲策略");
+  expect(app.texts().some((text) => text.includes("自动同步到对端"))).toBe(true);
+  expect(app.layout("id:jitter-priority-latency")).toBeNull();
+  expect(app.layout("id:jitter-priority-stability")).toBeNull();
+});
+
+test("per-device jitter selector applies live to the loopback peer without restarting the engine", async () => {
   const app = await open("./App.tsx", {
     platform: "windows",
     width: 1100,
@@ -828,60 +894,52 @@ test("switching jitter priority restarts the running core engine and applies 120
   });
 
   await waitSnapshot((snapshot) => snapshot.phase === "running");
-  const initialPriority = Core.settings().jitterPriority;
-  const initialMax = Core.settings().jitterMaxMs;
+  Core.startLoopback();
+  await waitSnapshot(
+    (snapshot) => snapshot.loopback.phase === "running" || snapshot.loopback.phase === "error",
+    20_000,
+  );
+  const started = Core.snapshot();
+  // Some headless test environments have no real WASAPI endpoint; the loopback
+  // card cannot start there. The per-peer live update itself is covered by the
+  // Rust engine integration tests and the Android host test.
+  if (started.loopback.phase !== "running") {
+    Core.stopLoopback();
+    return;
+  }
+  const loopback = started.peers.find((peer) => peer.isLoopback);
+  expect(loopback).not.toBeUndefined();
+  const beforeId = loopback!.idShort;
+  const initialPriority = loopback!.jitterPriority;
+  const initialMax = loopback!.jitterMaxMs;
   const target = initialPriority === "latency" ? "stability" : "latency";
-  const targetLabel = target === "stability" ? "稳定优先（250 ms）" : "延迟优先（120 ms）";
   const targetMax = target === "stability" ? 250 : 120;
-  const targetNotice = target === "stability" ? "稳定优先" : "延迟优先";
-  await app.press("text:设置");
-  await app.waitFor("text:关闭到托盘");
-  // Segmented control exposes accessible radio roles and test IDs.
-  const latencyRadio = app.accessibility("id:jitter-priority-latency");
-  const stabilityRadio = app.accessibility("id:jitter-priority-stability");
-  expect(latencyRadio).not.toBeNull();
-  expect(stabilityRadio).not.toBeNull();
-  expect(latencyRadio!.role).toBe("radio");
-  expect(stabilityRadio!.role).toBe("radio");
-  expect(latencyRadio!.selected).toBe(initialPriority === "latency");
-  expect(stabilityRadio!.selected).toBe(initialPriority === "stability");
 
-  await app.press(`text:${targetLabel}`);
+  await app.waitFor(`id:peer-jitter-policy-${beforeId}-${target}`);
+  await app.press(`id:peer-jitter-policy-${beforeId}-${target}`);
   await waitSnapshot(
     (snapshot) =>
-      snapshot.phase === "running" &&
-      snapshot.jitterMaxMs === targetMax &&
-      snapshot.notice.includes(targetNotice),
+      snapshot.peers.some(
+        (peer) => peer.isLoopback && peer.idShort === beforeId && peer.jitterMaxMs === targetMax,
+      ),
+    8_000,
   );
-  expect(Core.settings().jitterPriority).toBe(target);
-  expect(Core.settings().jitterMaxMs).toBe(targetMax);
-  expect(Core.snapshot().jitterMaxMs).toBe(targetMax);
-  // Switching the jitter cap never changes the always-on 10 ms low-latency profile.
-  expect(Core.snapshot().codecSummary.includes("10 ms")).toBe(true);
-  // Wait for the 250 ms UI snapshot poll to leave the disabled restarting state.
-  const waitEnabled = async () => {
-    const started = Date.now();
-    while (Date.now() - started < 3000) {
-      if (!app.texts().some((text) => text.includes("正在重启音频引擎"))) return;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    throw new Error("jitter priority control stayed in restarting state");
-  };
-  await waitEnabled();
+  const updated = Core.snapshot();
+  expect(updated.phase).toBe("running");
+  expect(updated.error).toBe("");
+  expect(updated.codecSummary.includes("10 ms")).toBe(true);
+  expect(updated.peers.some((peer) => peer.idShort === beforeId)).toBe(true);
 
-  // Toggle back to leave the local settings unchanged for later runs.
-  const restoreLabel = initialPriority === "stability" ? "稳定优先（250 ms）" : "延迟优先（120 ms）";
-  const restoreNotice = initialPriority === "stability" ? "稳定优先" : "延迟优先";
-  await app.press(`text:${restoreLabel}`);
+  // Toggle back to leave this machine's saved loopback policy unchanged.
+  await app.press(`id:peer-jitter-policy-${beforeId}-${initialPriority}`);
   await waitSnapshot(
     (snapshot) =>
-      snapshot.phase === "running" &&
-      snapshot.jitterMaxMs === initialMax &&
-      snapshot.notice.includes(restoreNotice),
+      snapshot.peers.some(
+        (peer) => peer.isLoopback && peer.idShort === beforeId && peer.jitterMaxMs === initialMax,
+      ),
+    8_000,
   );
-  expect(Core.settings().jitterPriority).toBe(initialPriority);
-  expect(Core.settings().jitterMaxMs).toBe(initialMax);
-  expect(Core.snapshot().codecSummary.includes("10 ms")).toBe(true);
+  Core.stopLoopback();
 });
 
 test("settings launch-at-login switch reports the platform error honestly in development", async () => {

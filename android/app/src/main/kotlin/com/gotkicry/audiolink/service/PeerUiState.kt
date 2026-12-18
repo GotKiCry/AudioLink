@@ -81,6 +81,8 @@ data class PeerUi(
     val queueHighWater: Long = 0L,
     /** 播放管线软复位次数（docs/77 §7.6；本轮未接线，恒为 0）。 */
     val playoutResets: Long = 0L,
+    /** 该通道当前生效的接收抖动上限（ms）；0 = 未知。 */
+    val jitterMaxMs: Int = 0,
 )
 
 /**
@@ -140,6 +142,8 @@ data class PeerSnapshot(
     val queueHighWater: Long = 0L,
     /** 播放管线软复位次数（docs/77 §7.6；本轮未接线，恒为 0）。 */
     val playoutResets: Long = 0L,
+    /** 该通道当前生效的接收抖动上限（ms）；0 = 未知。 */
+    val jitterMaxMs: Int = 0,
 )
 
 /**
@@ -217,6 +221,7 @@ object PeerStateMapper {
             holeHist = snapshot.holeHist,
             queueHighWater = snapshot.queueHighWater,
             playoutResets = snapshot.playoutResets,
+            jitterMaxMs = snapshot.jitterMaxMs,
         )
     }
 }

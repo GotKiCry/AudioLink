@@ -122,28 +122,33 @@ impl Core {
         settings::settings_snapshot()
     }
 
-    /// Persists the jitter priority (`latency` / `stability`) and asks a running
-    /// service to hot-apply it (engine restart when needed); never blocks the UI thread.
-    pub fn set_jitter_priority(priority: String) -> SettingsSnapshot {
-        let core_dir = paths::core_data_dir();
-        match settings::JitterPriority::parse(&priority) {
-            Some(parsed) => match settings::set_jitter_priority(&core_dir, parsed) {
-                Ok(()) => {
-                    rollog::info(
-                        "settings",
-                        &format!(
-                            "jitter priority set to {} (max {} ms, requesting engine hot-apply)",
-                            parsed.as_str(),
-                            parsed.jitter_max_ms()
-                        ),
-                    );
-                    service::request_jitter_priority(parsed);
-                }
-                Err(error) => {
-                    rollog::error("settings", &format!("set jitter priority failed: {error}"));
-                }
-            },
-            None => rollog::error(
+    /// Sets one connected peer channel's jitter policy (`latency` / `stability`)
+    /// live on the engine (no engine restart), syncs it to the remote peer, and
+    /// persists the resulting revision/origin per peer fingerprint. Never blocks
+    /// the UI thread; errors land in the next snapshot's error/notice.
+    pub fn set_peer_jitter_priority(peer_id_hex: String, priority: String) -> SettingsSnapshot {
+        let peer_id = peer_id_hex.trim().to_string();
+        match (
+            peer_id.is_empty(),
+            settings::JitterPriority::parse(&priority),
+        ) {
+            (true, _) => rollog::error(
+                "settings",
+                "rejected set peer jitter priority with empty peer id",
+            ),
+            (false, Some(parsed)) => {
+                rollog::info(
+                    "settings",
+                    &format!(
+                        "peer {} jitter priority set to {} ({} ms, live per-peer update)",
+                        peer_id,
+                        parsed.as_str(),
+                        parsed.jitter_max_ms()
+                    ),
+                );
+                service::set_peer_jitter_priority(peer_id, parsed);
+            }
+            (false, None) => rollog::error(
                 "settings",
                 &format!("rejected unknown jitter priority {priority:?}"),
             ),
@@ -256,7 +261,11 @@ mod updater_signature_tests {
             .unwrap();
         assert_eq!(available.version, "0.1.1");
         assert_eq!(available.notes.as_deref(), Some("test release"));
-        assert!(available.url.ends_with("AudioLink-0.1.1-windows-x86_64.zip"));
+        assert!(
+            available
+                .url
+                .ends_with("AudioLink-0.1.1-windows-x86_64.zip")
+        );
     }
 
     #[test]
@@ -294,15 +303,16 @@ mod updater_signature_tests {
         let bytes = manifest("0.1.1");
         let signature = nsh_updater::sign(&secret, &bytes).unwrap();
         assert!(
-            feed(public)
-                .check(&bytes, None, "windows-x86_64")
-                .is_err(),
+            feed(public).check(&bytes, None, "windows-x86_64").is_err(),
             "unsigned manifest must be refused when publicKey is set"
         );
         let (_, other_public) = {
             let seed = [0x11u8; 32];
             let signing = SigningKey::from_bytes(&seed);
-            (B64.encode(seed), B64.encode(signing.verifying_key().to_bytes()))
+            (
+                B64.encode(seed),
+                B64.encode(signing.verifying_key().to_bytes()),
+            )
         };
         assert!(
             feed(other_public)

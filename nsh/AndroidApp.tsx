@@ -266,6 +266,70 @@ function DeviceList(props: {
                 <Text class="text-muted-foreground tabular-nums" style={type("footnote")}>
                   {`${t("m.metric_bitrate")} ${kbpsFromBps(peer().bitrateBps)} · ${t("m.metric_rtt")} ${msFromUs(peer().rttUs)} · ${t("m.metric_loss")} ${percentFromX100(peer().lossPctX100)}`}
                 </Text>
+                <View
+                  class="gap-1.5"
+                  testID={`peer-jitter-policy-${peer().idShort}`}
+                  accessibilityLabel={t("m.peer_jitter_policy_label")}
+                >
+                  <Text class="text-muted-foreground" style={type("footnote")}>
+                    {t("m.peer_jitter_policy_label")}
+                  </Text>
+                  <ToggleGroup
+                    axis="horizontal"
+                    class="flex-row gap-2"
+                    accessibilityLabel={t("m.peer_jitter_policy_label")}
+                  >
+                    <Toggle
+                      testID={`peer-jitter-policy-${peer().idShort}-latency`}
+                      pressed={peer().jitterPriority === "latency"}
+                      onChange={() => {
+                        props.onCommand(Commands.settingsSetPeerJitterPriority, {
+                          peerIdHex: peer().idHex,
+                          priority: "latency",
+                        });
+                      }}
+                      disabled={props.busy || peer().idHex.length === 0}
+                      accessibilityLabel={t("m.jitter_priority_latency")}
+                      class={`h-11 flex-1 flex-row items-center justify-center rounded-(--radius-control) border focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${peer().jitterPriority === "latency" ? "border-primary bg-accent" : "border-transparent bg-secondary"}`}
+                    >
+                      <Text
+                        classList={{
+                          "text-foreground font-semibold": peer().jitterPriority === "latency",
+                          "text-muted-foreground font-semibold": peer().jitterPriority !== "latency",
+                        }}
+                        style={type("footnote")}
+                      >
+                        {t("m.jitter_priority_latency")}
+                      </Text>
+                    </Toggle>
+                    <Toggle
+                      testID={`peer-jitter-policy-${peer().idShort}-stability`}
+                      pressed={peer().jitterPriority === "stability"}
+                      onChange={() => {
+                        props.onCommand(Commands.settingsSetPeerJitterPriority, {
+                          peerIdHex: peer().idHex,
+                          priority: "stability",
+                        });
+                      }}
+                      disabled={props.busy || peer().idHex.length === 0}
+                      accessibilityLabel={t("m.jitter_priority_stability")}
+                      class={`h-11 flex-1 flex-row items-center justify-center rounded-(--radius-control) border focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${peer().jitterPriority === "stability" ? "border-primary bg-accent" : "border-transparent bg-secondary"}`}
+                    >
+                      <Text
+                        classList={{
+                          "text-foreground font-semibold": peer().jitterPriority === "stability",
+                          "text-muted-foreground font-semibold": peer().jitterPriority !== "stability",
+                        }}
+                        style={type("footnote")}
+                      >
+                        {t("m.jitter_priority_stability")}
+                      </Text>
+                    </Toggle>
+                  </ToggleGroup>
+                  <Text class="text-muted-foreground" style={type("footnote")}>
+                    {t("m.peer_jitter_policy_hint")}
+                  </Text>
+                </View>
                 <View class="flex-row gap-2">
                   <Button
                     onPress={() => {
@@ -1186,10 +1250,6 @@ function App() {
     </View>
   );
 
-  const jitterPriority = computed(() =>
-    snapshot()?.settings.jitterPriority === "stability" ? "stability" : "latency",
-  );
-
   const settingsPage = (
     <Scroll
       testID="settings-scroll"
@@ -1202,62 +1262,6 @@ function App() {
       >
         {header(t("m.settings_title"), t("m.settings_subtitle"))}
         <ErrorBlock errors={errors()} />
-        <View class="gap-2">
-          <Text class="text-foreground font-semibold" style={type("title3")}>
-            {t("m.jitter_priority_setting")}
-          </Text>
-          <View class={card}>
-            <Text class="text-muted-foreground" style={type("footnote")}>
-              {t("m.jitter_priority_hint")}
-            </Text>
-            <ToggleGroup
-              axis="horizontal"
-              class="flex-row gap-2"
-              accessibilityLabel={t("m.jitter_priority_setting")}
-            >
-              <Toggle
-                testID="jitter-priority-latency"
-                pressed={jitterPriority() === "latency"}
-                onChange={() => {
-                  void runCommand(Commands.settingsSetJitterPriority, { priority: "latency" });
-                }}
-                disabled={busy() !== "" || snapshot() === null}
-                accessibilityLabel={t("m.jitter_priority_latency")}
-                class={`h-12 flex-1 flex-row items-center justify-center rounded-(--radius-control) border focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${jitterPriority() === "latency" ? "border-primary bg-accent" : "border-transparent bg-secondary"}`}
-              >
-                <Text
-                  classList={{
-                    "text-foreground font-semibold": jitterPriority() === "latency",
-                    "text-muted-foreground font-semibold": jitterPriority() !== "latency",
-                  }}
-                  style={type("callout")}
-                >
-                  {t("m.jitter_priority_latency")}
-                </Text>
-              </Toggle>
-              <Toggle
-                testID="jitter-priority-stability"
-                pressed={jitterPriority() === "stability"}
-                onChange={() => {
-                  void runCommand(Commands.settingsSetJitterPriority, { priority: "stability" });
-                }}
-                disabled={busy() !== "" || snapshot() === null}
-                accessibilityLabel={t("m.jitter_priority_stability")}
-                class={`h-12 flex-1 flex-row items-center justify-center rounded-(--radius-control) border focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${jitterPriority() === "stability" ? "border-primary bg-accent" : "border-transparent bg-secondary"}`}
-              >
-                <Text
-                  classList={{
-                    "text-foreground font-semibold": jitterPriority() === "stability",
-                    "text-muted-foreground font-semibold": jitterPriority() !== "stability",
-                  }}
-                  style={type("callout")}
-                >
-                  {t("m.jitter_priority_stability")}
-                </Text>
-              </Toggle>
-            </ToggleGroup>
-          </View>
-        </View>
         {updateCard}
         <View class="gap-2">
           <Text class="text-foreground font-semibold" style={type("title3")}>

@@ -39,9 +39,11 @@ import {
 } from "./src/format";
 import { SignalRibbon } from "./src/ui/SignalRibbon";
 import {
+  PeerJitterPolicyPicker,
   PeerMetricsBlock,
   peerMetaText,
   peerSummaryText,
+  type JitterPriority,
 } from "./src/ui/PeerMetrics";
 import {
   WINDOW_STATE_KEY,
@@ -392,9 +394,8 @@ function App() {
     }
   };
 
-  const chooseJitterPriority = (priority: "latency" | "stability") => {
-    if (settingsInfo().jitterPriority === priority) return;
-    settingsInfo.set(Core.setJitterPriority(priority));
+  const choosePeerJitterPriority = (peerIdHex: string, priority: JitterPriority) => {
+    settingsInfo.set(Core.setPeerJitterPriority(peerIdHex, priority));
     snapshot.set(Core.snapshot());
   };
 
@@ -670,6 +671,12 @@ function App() {
                   </View>
                 </View>
                 <PeerMetricsBlock peer={peer() as PeerDisplay} />
+                <PeerJitterPolicyPicker
+                  idShort={peer().idShort}
+                  value={peer().jitterPriority === "stability" ? "stability" : "latency"}
+                  disabled={snapshot().phase !== "running"}
+                  onSelect={(priority) => choosePeerJitterPriority(peer().idHex, priority)}
+                />
               </View>
             )}
           </Each>
@@ -996,6 +1003,13 @@ function App() {
                     peer={peer() as PeerDisplay}
                     idPrefix="receive-metrics"
                   />
+                  <PeerJitterPolicyPicker
+                    idShort={peer().idShort}
+                    value={peer().jitterPriority === "stability" ? "stability" : "latency"}
+                    disabled={snapshot().phase !== "running"}
+                    testIDPrefix="receive-jitter-policy"
+                    onSelect={(priority) => choosePeerJitterPriority(peer().idHex, priority)}
+                  />
                 </View>
               )}
             </Each>
@@ -1038,22 +1052,6 @@ function App() {
       </View>
     </View>
   );
-
-  const jitterPrioritySourceText = computed(() => {
-    const source = settingsInfo().jitterPrioritySource;
-    if (source === "nsh-settings") return t("settings.jitter_priority_source_nsh");
-    return t("settings.jitter_priority_source_default");
-  });
-
-  const jitterPriorityStatusText = computed(() => {
-    const s = snapshot();
-    if (s.phase === "restarting") return t("settings.jitter_priority_restarting");
-    if (s.phase === "error" && s.error.length > 0) {
-      return t("settings.jitter_priority_restart_error", { error: s.error });
-    }
-    if (s.phase === "running" && s.notice.length > 0) return s.notice;
-    return "";
-  });
 
   const updateStatusText = computed(() => {
     switch (updatePhase()) {
@@ -1161,72 +1159,6 @@ function App() {
               {t("settings.autostart_error", { error: autostartError() })}
             </Text>
           </If>
-          <View class="h-px bg-border" />
-          <View
-            class="gap-2"
-            role="group"
-            accessibilityLabel={t("settings.jitter_priority_title")}
-          >
-            <View class="gap-1">
-              <Text class="text-foreground font-semibold" style={type("body")}>
-                {t("settings.jitter_priority_title")}
-              </Text>
-              <Text class="text-muted-foreground" style={type("footnote")}>
-                {t("settings.jitter_priority_body")}
-              </Text>
-            </View>
-            <View class="flex-row gap-2" role="radiogroup">
-              {(
-                [
-                  ["latency", t("settings.jitter_priority_latency")],
-                  ["stability", t("settings.jitter_priority_stability")],
-                ] as ["latency" | "stability", string][]
-              ).map(([value, label]) => (
-                <Button
-                  testID={`jitter-priority-${value}`}
-                  onPress={() => chooseJitterPriority(value)}
-                  disabled={snapshot().phase === "restarting"}
-                  role="radio"
-                  selected={settingsInfo().jitterPriority === value}
-                  accessibilityState={{
-                    checked: settingsInfo().jitterPriority === value,
-                    disabled: snapshot().phase === "restarting",
-                  }}
-                  accessibilityLabel={label}
-                  class={`h-8 flex-1 flex-row px-3 ${buttonSecondary}`}
-                  classList={{
-                    "bg-accent": settingsInfo().jitterPriority === value,
-                  }}
-                >
-                  <Text
-                    style={type("callout")}
-                    classList={{
-                      "text-foreground font-semibold":
-                        settingsInfo().jitterPriority === value,
-                      "text-muted-foreground":
-                        settingsInfo().jitterPriority !== value,
-                    }}
-                  >
-                    {label}
-                  </Text>
-                </Button>
-              ))}
-            </View>
-            <Text class="text-muted-foreground" style={type("footnote")}>
-              {jitterPrioritySourceText()}
-            </Text>
-            <If when={jitterPriorityStatusText().length > 0}>
-              <Text
-                style={type("footnote")}
-                classList={{
-                  "text-danger": snapshot().phase === "error",
-                  "text-muted-foreground": snapshot().phase !== "error",
-                }}
-              >
-                {jitterPriorityStatusText()}
-              </Text>
-            </If>
-          </View>
         </View>,
       )}
 

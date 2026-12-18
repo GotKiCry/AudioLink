@@ -230,3 +230,11 @@
   兼容层；两端同版本发布。若未来要恢复双向兼容需按 `docs/81` 升 `API_VERSION=2`。
 - `queue_reject_burst`、`tone_to_silence`、`multi_session` 八路测试的负载敏感 flake 仍在，
   本轮未通过改阈值掩盖。
+
+## 10. 后续变更（2026-12-18，按设备/通道双向同步）
+
+> 本文记录的是当时的「每端全局」抖动策略（`jitterPriority` / 全局上限 / 切换重启引擎）。
+> Owner 随后指出该模型要求两端分别设置且不能按设备独立配置，已由
+> [`docs/91-per-peer-jitter-policy.md`](91-per-peer-jitter-policy.md) 取代：策略改为按连接
+> 通道/设备独立设置、经 `SET_JITTER_POLICY`（`0x23`）双向 LWW 同步并实时生效（不重启引擎），
+> 全局设置页区块/命令与 `jitterPriority` 持久化字段已移除。本文保留为历史记录。

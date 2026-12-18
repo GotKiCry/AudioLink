@@ -17,5 +17,9 @@ enum class JitterPriority(val wire: String, val jitterMaxMs: Int) {
         /** 线协议 / 持久化字符串 → 枚举；未知 / 旧值一律回落到默认延迟优先。 */
         fun fromWire(raw: String?): JitterPriority =
             entries.firstOrNull { it.wire == raw } ?: DEFAULT
+
+        /** 内核/对端同步的抖动上限（ms）→ 二选一策略（仅 250 ms 为稳定优先）。 */
+        fun fromJitterMaxMs(jitterMaxMs: Int): JitterPriority =
+            if (jitterMaxMs == Stability.jitterMaxMs) Stability else Latency
     }
 }

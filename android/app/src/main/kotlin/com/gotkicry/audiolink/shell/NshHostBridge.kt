@@ -10,7 +10,6 @@ import com.gotkicry.audiolink.core.TelemetryView
 import com.gotkicry.audiolink.core.telemetry as ffiTelemetry
 import com.gotkicry.audiolink.service.AudioLinkService
 import com.gotkicry.audiolink.service.JitterPriority
-import com.gotkicry.audiolink.service.JitterPriorityPreference
 import com.gotkicry.audiolink.service.LanDiscoveryState
 import com.gotkicry.audiolink.service.discoverLanHosts
 import com.gotkicry.audiolink.update.UpdateController
@@ -33,7 +32,8 @@ import kotlinx.coroutines.withContext
  * M2：Kotlin 宿主侧 `host` 通道实现（`NshView.handle` 的两个版本化函数）。
  *
  * 它**不是**第二套引擎：状态只从现有 [AudioLinkService.state]（含 UniFFI `telemetry()` 的
- * 独立只读缓存）、`LanDiscovery` 协程、`JitterPriorityPreference` 与 `UpdateController` 读取；
+ * 独立只读缓存）、`LanDiscovery` 协程与 `UpdateController` 读取；每通道抖动策略从 peer
+ * 快照读取（持久化由服务层 `PeerJitterPolicyPreference` 负责）；
  * 命令全部转成现有 Service 的 Intent / Activity 权限入口，沿用 [AudioLinkService] 的
  * 四类前台服务、AudioRecord/AudioTrack 低延迟播放、MediaProjection 与自更新链路。
  *
@@ -118,9 +118,6 @@ class NshHostBridge(
                     state = AudioLinkService.state.value,
                     telemetry = telemetrySnapshot,
                     discovery = discoveryState,
-                    settings = NshHostProtocol.SettingsSnapshot(
-                        jitterPriority = JitterPriorityPreference.read(appContext).wire,
-                    ),
                     update = update.toProtocolSnapshot(updateController.currentVersion),
                     hostNotice = notice,
                     shell = "nsh",
@@ -243,9 +240,10 @@ class NshHostBridge(
                 NshHostProtocol.okCommand(name)
             }
 
-            NshHostProtocol.CMD_SETTINGS_SET_JITTER_PRIORITY -> {
-                AudioLinkService.setJitterPriority(
+            NshHostProtocol.CMD_SETTINGS_SET_PEER_JITTER_PRIORITY -> {
+                AudioLinkService.setPeerJitterPriority(
                     appContext,
+                    args["peerIdHex"] as String,
                     JitterPriority.fromWire(args["priority"] as String),
                 )
                 NshHostProtocol.okCommand(name)

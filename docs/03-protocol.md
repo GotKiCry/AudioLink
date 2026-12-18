@@ -184,6 +184,7 @@ TLS1.3（quinn 默认 rustls）：
 | `0x20` | `SET_GAIN` | 双方 | `stream_id | ALL, gain: f32 (0.0–2.0), ramp_ms` |
 | `0x21` | `SET_MUTE` | 双方 | `stream_id | ALL, mute: bool` |
 | `0x22` | `SET_VOLUME_LOCK` | 接收端 → 主机 | `max_gain: f32`（接收端限制主机可调上限） |
+| `0x23` | `SET_JITTER_POLICY` | 双方 | `jitter_max_ms: u16 (60..=500), rev: u64`（按连接通道的接收抖动上限；双向同步，LWW 冲突收敛，见 `docs/91-per-peer-jitter-policy.md`） |
 | `0x30` | `CLOCK_RESULT` | 主机 → 接收端 | `offset_us, drift_ppm, quality`（用于对端诊断） |
 | `0x40` | `GROUP_CREATE` | 主机 → 接收端 | `group_id(随机), epoch_id, epoch_local_us, members[]`（临时同步组，FR-22） |
 | `0x41` | `GROUP_JOIN` / `0x42` `GROUP_LEAVE` | 主机 → 接收端 | `group_id, member` |
@@ -193,6 +194,8 @@ TLS1.3（quinn 默认 rustls）：
 | `0x60` | `PING` / `0x61` `PONG` | 双方 | `t1, t2`（可靠流版本，用于诊断） |
 | `0x70` | `ERROR` | 双方 | `code(u16), message(utf8), context(可选)` |
 | `0x80` | `BYE` | 双方 | `reason` |
+
+`SET_JITTER_POLICY`（`0x23`，`docs/91`）：`jitter_max_ms` 合法范围 `60..=500`，越界值按 L2 坏载荷忽略并计数；发送方身份（origin）由已认证连接的对端 `NodeId` 推断，不放进载荷。两端各自保存 `(jitter_max_ms, rev, origin)`，冲突按 `(rev, origin NodeId)` LWW（修订高者胜，同修订 `NodeId` 大者胜）。旧节点不认识 `0x23` 时按 §1.1 忽略未知 opcode，新节点本地设置仍生效；既有消息 schema 与 golden vectors 不变。
 
 ---
 

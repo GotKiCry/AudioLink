@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use audiolink_audio::{CaptureSource, CodecConfig, PlayoutSink};
 use audiolink_discovery::{Advertiser, Browser};
-use audiolink_engine::{Engine, EngineConfig};
+use audiolink_engine::{DEFAULT_JITTER_MAX_MS, Engine, EngineConfig};
 use audiolink_proto::discovery::DiscoveryBeacon;
 use audiolink_types::{Caps, DEFAULT_QUIC_PORT, NodeId, StreamStats};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -41,9 +41,14 @@ use audiolink_engine::CaptureFactory;
 enum Command {
     /// Arm or disarm broadcast for all connected peers.
     SetBroadcast(bool),
-    /// Persist-backed jitter priority changed: hot-apply by restarting the
-    /// engine when it is running (no-op if the value is unchanged).
-    SetJitterPriority(settings::JitterPriority),
+    /// Modify one connected peer channel's jitter policy (120 / 250 ms), sync it
+    /// to the remote peer, and persist the returned revision/origin.
+    SetPeerJitterPriority {
+        /// Full fingerprint (hex) or short id of the connected peer.
+        peer_id: String,
+        /// Requested latency/stability priority.
+        priority: settings::JitterPriority,
+    },
     /// Connect to a peer address (`ip` or `ip:port`).
     Connect(String),
     /// Disconnect a peer identified by full/short fingerprint.
@@ -265,10 +270,11 @@ fn send_if_alive(command: Command) {
     }
 }
 
-/// Asks the running service to hot-apply the jitter priority preference
-/// (restart the engine when needed). Non-blocking; persistence already happened.
-pub fn request_jitter_priority(priority: settings::JitterPriority) {
-    send_if_alive(Command::SetJitterPriority(priority));
+/// Asks the running service to change one peer channel's jitter policy.
+/// Non-blocking; the service applies it live, syncs to the peer, and persists
+/// the resulting revision/origin.
+pub fn set_peer_jitter_priority(peer_id: String, priority: settings::JitterPriority) {
+    send_if_alive(Command::SetPeerJitterPriority { peer_id, priority });
 }
 
 /// Sends a command to the service thread, starting it if needed.
@@ -332,7 +338,10 @@ pub fn shutdown(grace_ms: u32) -> ShutdownResult {
             error: String::new(),
         };
         remember_shutdown(&result);
-        rollog::info("service", "shutdown requested before service start (nothing to stop)");
+        rollog::info(
+            "service",
+            "shutdown requested before service start (nothing to stop)",
+        );
         return result;
     };
     let (reply_tx, reply_rx) = sync_channel(1);
@@ -465,8 +474,10 @@ fn capture_factory_windows(meter: Arc<AudioMeter>, label: SharedText) -> Option<
             let info = capture.device_info();
             *slot = format!("{} · {}", info.name, info.format_text);
         }
-        Ok(Box::new(InstrumentedCapture::new(capture, Arc::clone(&meter)))
-            as Box<dyn CaptureSource>)
+        Ok(
+            Box::new(InstrumentedCapture::new(capture, Arc::clone(&meter)))
+                as Box<dyn CaptureSource>,
+        )
     }))
 }
 
@@ -513,11 +524,10 @@ async fn start_loopback_task(
     meter: Arc<AudioMeter>,
     label: SharedText,
     node_name: String,
-    jitter_max_ms: u32,
 ) -> Result<LoopbackRun, String> {
     #[cfg(not(windows))]
     {
-        let _ = (main_engine, main_id, data_dir, meter, label, node_name, jitter_max_ms);
+        let _ = (main_engine, main_id, data_dir, meter, label, node_name);
         return Err("本机回环使用 WASAPI 采集/播放，仅在 Windows 上可用".into());
     }
     #[cfg(windows)]
@@ -527,7 +537,7 @@ async fn start_loopback_task(
         let mut config = EngineConfig::new(format!("{node_name} · 回环"), dir);
         config.listen = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         config.codec = codec_config();
-        config.jitter_max_ms = jitter_max_ms;
+        config.jitter_max_ms = DEFAULT_JITTER_MAX_MS;
         // 2% attenuation on the loopback peer's sink avoids runaway acoustic
         // feedback while keeping the render path real WASAPI.
         config.playout = playout_factory_windows(meter, label, 0.02);
@@ -558,42 +568,19 @@ async fn start_loopback_task(
     }
 }
 
-/// Pure decision for a jitter priority update (unit-testable without an engine):
-/// unchanged values are ignored; a changed value is only persisted when no
-/// engine runs, otherwise it triggers an engine restart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum JitterPriorityAction {
-    Unchanged,
-    SaveOnly,
-    RestartEngine,
-}
-
-fn jitter_priority_action(
-    current: settings::JitterPriority,
-    requested: settings::JitterPriority,
-    engine_running: bool,
-) -> JitterPriorityAction {
-    if current == requested {
-        JitterPriorityAction::Unchanged
-    } else if engine_running {
-        JitterPriorityAction::RestartEngine
-    } else {
-        JitterPriorityAction::SaveOnly
-    }
-}
-
 struct Service {
     snapshot: Arc<Mutex<CoreSnapshot>>,
     data_dir: PathBuf,
     node_name: String,
     requested_port: u16,
-    jitter_priority: settings::JitterPriority,
+    /// Persisted per-peer jitter policies keyed by full peer id hex; refreshed
+    /// from `settings.json` at startup; updated when local/remote changes land.
+    peer_policies: HashMap<String, settings::PeerJitterPolicyRecord>,
+    /// Peers whose persisted policy has already been restored in this session.
+    seeded_peers: HashSet<NodeId>,
     codec_summary: String,
     /// Invalidates in-flight async results when the engine is restarted.
     engine_generation: u64,
-    /// True while the engine is being torn down and recreated for a
-    /// jitter priority switch; snapshots report phase `restarting`.
-    restarting: bool,
     engine: Option<Arc<Engine>>,
     browser: Option<Browser>,
     advertiser: Option<Advertiser>,
@@ -634,17 +621,18 @@ impl Service {
                 done: false,
             });
         let data_dir = resolve_data_dir();
-        let effective = settings::effective_settings(&data_dir);
-        let jitter_priority = effective.jitter_priority;
+        let peer_policies: HashMap<_, _> = settings::read_peer_jitter_policies(&data_dir)
+            .into_iter()
+            .collect();
         Self {
             snapshot,
             data_dir,
             node_name: resolve_node_name(),
             requested_port: resolve_listen_port(),
-            jitter_priority,
+            peer_policies,
+            seeded_peers: HashSet::new(),
             codec_summary: format_codec_summary(&codec_config()),
             engine_generation: 0,
-            restarting: false,
             engine: None,
             browser: None,
             advertiser: None,
@@ -679,11 +667,10 @@ impl Service {
         rollog::info(
             "service",
             &format!(
-                "starting engine: node={:?} data_dir={} jitter_priority={} jitter_max_ms={} codec={:?} requested_port={}",
+                "starting engine: node={:?} data_dir={} default_jitter_max_ms={} codec={:?} requested_port={}",
                 self.node_name,
                 self.data_dir.display(),
-                self.jitter_priority.as_str(),
-                self.jitter_priority.jitter_max_ms(),
+                DEFAULT_JITTER_MAX_MS,
                 self.codec_summary,
                 self.requested_port
             ),
@@ -712,7 +699,8 @@ impl Service {
             let mut config = EngineConfig::new(self.node_name.clone(), identity_dir.clone());
             config.listen = SocketAddr::from((Ipv4Addr::UNSPECIFIED, *port));
             config.codec = codec_config();
-            config.jitter_max_ms = self.jitter_priority.jitter_max_ms();
+            // 新对端默认延迟优先 120 ms；每通道的设置由 peer policy 独立同步与持久化。
+            config.jitter_max_ms = DEFAULT_JITTER_MAX_MS;
             config.capture = capture.clone();
             config.playout = playout.clone();
             match Engine::start(config).await {
@@ -754,11 +742,17 @@ impl Service {
                         match Advertiser::start(beacon) {
                             Ok(advertiser) => {
                                 self.advertiser = Some(advertiser);
-                                rollog::info("discovery", &format!("advertiser started on port {actual_port}"));
+                                rollog::info(
+                                    "discovery",
+                                    &format!("advertiser started on port {actual_port}"),
+                                );
                             }
                             Err(error) => {
                                 rollog::warn("discovery", &format!("advertiser failed: {error}"));
-                                append_notice(&mut self.notice, format!("局域网广播不可用：{error}"));
+                                append_notice(
+                                    &mut self.notice,
+                                    format!("局域网广播不可用：{error}"),
+                                );
                             }
                         }
                     }
@@ -776,7 +770,10 @@ impl Service {
                     return;
                 }
                 Err(error) => {
-                    rollog::warn("service", &format!("engine start on port {port} failed: {error}"));
+                    rollog::warn(
+                        "service",
+                        &format!("engine start on port {port} failed: {error}"),
+                    );
                     last_error = error.to_string();
                 }
             }
@@ -797,7 +794,9 @@ impl Service {
                 self.send_failed.clear();
                 self.last_error.clear();
             }
-            Command::SetJitterPriority(_) => {}
+            Command::SetPeerJitterPriority { .. } => {
+                // Handled by the async arm in `run_service` (needs engine await).
+            }
             Command::Connect(text) => {
                 let addr = match parse_connect_addr(&text) {
                     Ok(addr) => addr,
@@ -898,19 +897,10 @@ impl Service {
         }
         let node_name = self.node_name.clone();
         let main_id = engine.info().id;
-        let jitter_max_ms = self.jitter_priority.jitter_max_ms();
         let generation = self.engine_generation;
         tokio::spawn(async move {
-            let result = start_loopback_task(
-                engine,
-                main_id,
-                data_dir,
-                meter,
-                label,
-                node_name,
-                jitter_max_ms,
-            )
-            .await;
+            let result =
+                start_loopback_task(engine, main_id, data_dir, meter, label, node_name).await;
             let _ = tx.send(Internal::LoopbackStarted { generation, result });
         });
     }
@@ -957,9 +947,7 @@ impl Service {
             | Internal::SendStopped { generation, .. }
             | Internal::DisconnectDone { generation, .. }
             | Internal::LoopbackStarted { generation, .. }
-            | Internal::LoopbackStopped { generation, .. } => {
-                *generation != self.engine_generation
-            }
+            | Internal::LoopbackStopped { generation, .. } => *generation != self.engine_generation,
         };
         if stale {
             // A loopback task that finished after the main engine restarted
@@ -998,7 +986,10 @@ impl Service {
                         self.send_failed.remove(&peer);
                     }
                     Err(error) => {
-                        rollog::warn("stream", &format!("start sending to {} failed: {error}", peer.short()));
+                        rollog::warn(
+                            "stream",
+                            &format!("start sending to {} failed: {error}", peer.short()),
+                        );
                         self.send_failed.insert(peer, error.clone());
                         self.last_error = format!("开始广播失败：{error}");
                     }
@@ -1120,6 +1111,32 @@ impl Service {
         self.send_pending.retain(|id| live.contains(id));
         self.stop_pending.retain(|id| live.contains(id));
         self.send_failed.retain(|id, _| live.contains(id));
+        // Restore persisted per-peer jitter policies once per connection: the
+        // engine only adopts a saved record when it is strictly newer by LWW,
+        // then announces it to the remote peer. On reconnect the peer id
+        // disappears from `live` briefly and is seeded again.
+        self.seeded_peers.retain(|id| live.contains(id));
+        for peer in &peers {
+            if !self.seeded_peers.insert(peer.id) {
+                continue;
+            }
+            if let Some(saved) = self.peer_policies.get(&peer.id.to_hex()).copied() {
+                let engine = Arc::clone(&engine);
+                let id = peer.id;
+                tokio::spawn(async move {
+                    if let Err(error) = engine.apply_peer_jitter_policy(id, saved.to_engine()).await
+                    {
+                        rollog::warn(
+                            "settings",
+                            &format!(
+                                "apply saved jitter policy to {} failed: {error}",
+                                id.short()
+                            ),
+                        );
+                    }
+                });
+            }
+        }
         let loopback_id = self.loopback.as_ref().map(|run| run.peer_on_main);
 
         for peer in &peers {
@@ -1139,7 +1156,10 @@ impl Service {
                     let id = peer.id;
                     let generation = self.engine_generation;
                     tokio::spawn(async move {
-                        let result = engine.start_send(id).await.map_err(|error| error.to_string());
+                        let result = engine
+                            .start_send(id)
+                            .await
+                            .map_err(|error| error.to_string());
                         let _ = tx.send(Internal::SendStarted {
                             generation,
                             peer: id,
@@ -1154,7 +1174,10 @@ impl Service {
                 let id = peer.id;
                 let generation = self.engine_generation;
                 tokio::spawn(async move {
-                    let result = engine.stop_send(id).await.map_err(|error| error.to_string());
+                    let result = engine
+                        .stop_send(id)
+                        .await
+                        .map_err(|error| error.to_string());
                     let _ = tx.send(Internal::SendStopped {
                         generation,
                         peer: id,
@@ -1165,143 +1188,83 @@ impl Service {
         }
     }
 
-    /// Applies a changed jitter priority preference: persists were already
-    /// written by `Core.set_jitter_priority`; this either saves the value for
-    /// the next start (engine not running) or gracefully stops the old engine
-    /// and starts a new one with the new receive jitter cap (120 / 250 ms).
-    async fn apply_jitter_priority(&mut self, priority: settings::JitterPriority) {
-        match jitter_priority_action(
-            self.jitter_priority,
-            priority,
-            self.engine.is_some(),
-        ) {
-            JitterPriorityAction::Unchanged => {
-                rollog::info(
-                    "settings",
-                    &format!(
-                        "jitter priority unchanged at {} ({} ms); no engine restart",
-                        priority.as_str(),
-                        priority.jitter_max_ms()
-                    ),
-                );
-                return;
-            }
-            JitterPriorityAction::SaveOnly => {
-                self.jitter_priority = priority;
-                self.codec_summary = format_codec_summary(&codec_config());
+    /// Applies one connected peer channel's jitter policy live (no engine
+    /// restart): asks the engine to update the target peer, syncs the new
+    /// revision to the remote side, and persists the returned record keyed by
+    /// the peer's full certificate fingerprint. Failure is reported honestly.
+    async fn set_peer_jitter_priority(
+        &mut self,
+        peer_id: String,
+        priority: settings::JitterPriority,
+    ) {
+        let Some(engine) = self.engine.clone() else {
+            self.last_error = "内核尚未运行，无法设置通道抖动策略".into();
+            return;
+        };
+        let trimmed = peer_id.trim();
+        let found = engine
+            .peers()
+            .into_iter()
+            .find(|peer| {
+                peer.id.to_hex() == trimmed.to_ascii_lowercase()
+                    || peer.id.short() == trimmed.to_ascii_lowercase()
+            })
+            .map(|peer| peer.id);
+        let Some(peer) = found else {
+            self.last_error = format!("未找到已连接设备：{trimmed}");
+            rollog::warn(
+                "settings",
+                &format!("set peer jitter priority failed: unknown peer {trimmed:?}"),
+            );
+            return;
+        };
+        match engine
+            .set_peer_jitter_max_ms(peer, priority.jitter_max_ms())
+            .await
+        {
+            Ok(policy) => {
+                let key = peer.to_hex();
+                let record = settings::PeerJitterPolicyRecord::from_engine(policy);
+                match settings::set_peer_jitter_policy(&self.data_dir, &key, record) {
+                    Ok(()) => {
+                        self.peer_policies.insert(key, record);
+                    }
+                    Err(error) => {
+                        rollog::error(
+                            "settings",
+                            &format!("persist peer jitter policy failed: {error}"),
+                        );
+                        self.last_error = format!("保存通道抖动策略失败：{error}");
+                    }
+                }
                 self.last_error.clear();
-                self.notice = "延迟/稳定优先设置已保存；音频引擎未运行，下次启动生效".into();
                 rollog::info(
                     "settings",
                     &format!(
-                        "jitter priority set to {} ({} ms); engine not running, applied on next start",
+                        "peer {} jitter priority set to {} ({} ms, rev {})",
+                        peer.short(),
                         priority.as_str(),
-                        priority.jitter_max_ms()
+                        policy.jitter_max_ms,
+                        policy.rev
                     ),
                 );
-                return;
             }
-            JitterPriorityAction::RestartEngine => {}
-        }
-        self.jitter_priority = priority;
-        self.codec_summary = format_codec_summary(&codec_config());
-        rollog::info(
-            "settings",
-            &format!(
-                "jitter priority set to {} ({} ms); restarting engine",
-                priority.as_str(),
-                priority.jitter_max_ms()
-            ),
-        );
-        self.restarting = true;
-        self.last_error.clear();
-        self.notice = "正在重启音频引擎以应用延迟/稳定优先设置…".into();
-        // Publish the restarting phase/notice before awaiting shutdown so the
-        // UI never blocks and can show progress.
-        self.refresh_snapshot();
-        // Invalidate results from async work owned by the old engine.
-        self.engine_generation = self.engine_generation.wrapping_add(1);
-        let _ = shutdown_service(self).await;
-        self.reset_after_restart();
-        self.notice.clear();
-        self.refresh_snapshot();
-        self.start_engine().await;
-        self.restarting = false;
-        if self.engine.is_some() {
-            self.last_error.clear();
-            append_notice(
-                &mut self.notice,
-                match priority {
-                    settings::JitterPriority::Latency => {
-                        "已切换为延迟优先：抖动上限 120 ms；音频引擎已重启，原有连接与音频流已中断，请重新连接"
-                            .into()
-                    }
-                    settings::JitterPriority::Stability => {
-                        "已切换为稳定优先：抖动上限 250 ms；音频引擎已重启，原有连接与音频流已中断，请重新连接"
-                            .into()
-                    }
-                },
-            );
-            rollog::info(
-                "settings",
-                &format!(
-                    "engine restarted with jitter_priority={} jitter_max_ms={} codec={:?}",
-                    priority.as_str(),
-                    priority.jitter_max_ms(),
-                    self.codec_summary
-                ),
-            );
-        } else {
-            let error = self.last_error.clone();
-            self.last_error = if error.is_empty() {
-                "延迟/稳定优先重启失败：引擎未能重新启动".into()
-            } else {
-                format!("延迟/稳定优先重启失败：{error}")
-            };
-            self.notice = "音频引擎重启失败；请检查错误信息后重试".into();
-            rollog::error(
-                "settings",
-                &format!(
-                    "engine restart for jitter priority failed: {}",
-                    self.last_error
-                ),
-            );
-        }
-    }
-
-    /// Clears per-engine runtime state after the old engine was shut down so
-    /// no stale peers, pending operations or loopback references survive.
-    fn reset_after_restart(&mut self) {
-        self.engine = None;
-        self.browser = None;
-        self.advertiser = None;
-        self.sending.clear();
-        self.send_pending.clear();
-        self.stop_pending.clear();
-        self.send_failed.clear();
-        self.connect_pending.clear();
-        self.disconnect_pending.clear();
-        self.loopback = None;
-        self.loopback_pending = false;
-        self.loopback_stopping = false;
-        self.loopback_phase = "off".into();
-        self.loopback_error.clear();
-        if let Ok(mut slot) = self.capture_device.lock() {
-            slot.clear();
-        }
-        if let Ok(mut slot) = self.playout_device.lock() {
-            slot.clear();
-        }
-        if let Ok(mut slot) = self.loopback_device.lock() {
-            slot.clear();
+            Err(error) => {
+                self.last_error = format!("设置通道抖动策略失败：{error}");
+                rollog::warn(
+                    "settings",
+                    &format!(
+                        "set peer jitter priority failed for {}: {error}",
+                        peer.short()
+                    ),
+                );
+            }
         }
     }
 
     fn refresh_snapshot(&mut self) {
         let mut next = CoreSnapshot {
-            phase: if self.restarting {
-                "restarting"
-            } else if self.engine.is_some() {
+            phase: if self.engine.is_some() {
                 "running"
             } else {
                 "error"
@@ -1309,7 +1272,6 @@ impl Service {
             .into(),
             node_name: self.node_name.clone(),
             codec_summary: self.codec_summary.clone(),
-            jitter_max_ms: self.jitter_priority.jitter_max_ms(),
             capture_backend: if cfg!(windows) {
                 "wasapi-loopback".into()
             } else {
@@ -1334,7 +1296,7 @@ impl Service {
         next.playout = self.playout_meter.take_snapshot();
         let loopback_meter = self.loopback_meter.take_snapshot();
 
-        if let Some(engine) = &self.engine {
+        if let Some(engine) = self.engine.clone() {
             let info = engine.info();
             next.node_name = info.name.clone();
             next.node_id_short = info.id.short();
@@ -1376,6 +1338,26 @@ impl Service {
                     0
                 };
                 let breakdown = engine.underrun_breakdown(status.id).unwrap_or_default();
+                // Persist peer-channel policy changes that arrived via remote
+                // sync (`SET_JITTER_POLICY`) or local changes; defaults (rev 0)
+                // never overwrite an already saved record.
+                let policy = settings::PeerJitterPolicyRecord {
+                    jitter_max_ms: status.jitter_max_ms,
+                    rev: status.jitter_policy_rev,
+                    origin: status.jitter_policy_origin,
+                };
+                let policy_key = status.id.to_hex();
+                if policy.rev > 0 && self.peer_policies.get(&policy_key) != Some(&policy) {
+                    match settings::set_peer_jitter_policy(&self.data_dir, &policy_key, policy) {
+                        Ok(()) => {
+                            self.peer_policies.insert(policy_key, policy);
+                        }
+                        Err(error) => rollog::error(
+                            "settings",
+                            &format!("persist peer jitter policy failed: {error}"),
+                        ),
+                    }
+                }
                 let snapshot = PeerSnapshot {
                     id_short: status.id.short(),
                     id_hex: status.id.to_hex(),
@@ -1403,6 +1385,17 @@ impl Service {
                     schedule_slips: breakdown.schedule_slips,
                     queue_rejects: breakdown.queue_rejects,
                     stream_id: stats.stream_id,
+                    jitter_max_ms: status.jitter_max_ms,
+                    jitter_priority: settings::JitterPriority::from_jitter_max_ms(
+                        status.jitter_max_ms,
+                    )
+                    .as_str()
+                    .to_string(),
+                    jitter_policy_rev: status.jitter_policy_rev,
+                    jitter_policy_origin: status
+                        .jitter_policy_origin
+                        .map(NodeId::to_hex)
+                        .unwrap_or_default(),
                 };
                 if streaming {
                     let priority = match (sending, is_loopback) {
@@ -1447,8 +1440,7 @@ impl Service {
             let loopback_streaming = peers
                 .iter()
                 .any(|peer| peer.is_loopback && peer.streaming && peer.sending);
-            next.audio_flowing =
-                next.broadcast_targets > 0 || loopback_streaming || next.receiving;
+            next.audio_flowing = next.broadcast_targets > 0 || loopback_streaming || next.receiving;
             next.capture_active = !self.sending.is_empty();
 
             if let Some((_, peer, stats)) = primary {
@@ -1568,11 +1560,7 @@ fn buffer_frames(buffer_level_us: u32, frame_ms: u32) -> Option<u32> {
 /// receiving side local telemetry is the playout view and the peer report only
 /// fills missing RTT/bitrate. `remote` is `None` when the peer report is stale
 /// or has never arrived, so missing feedback never turns into fake zeros.
-fn effective_stats(
-    local: StreamStats,
-    remote: Option<StreamStats>,
-    sending: bool,
-) -> StreamStats {
+fn effective_stats(local: StreamStats, remote: Option<StreamStats>, sending: bool) -> StreamStats {
     match (sending, remote) {
         (true, Some(remote)) => {
             let mut merged = remote;
@@ -1644,7 +1632,10 @@ async fn shutdown_service(service: &mut Service) -> (u64, String) {
         }
         run.engine.shutdown().await;
         let loopback_ms = u64::try_from(loopback_started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        rollog::info("loopback", &format!("loopback shut down during exit in {loopback_ms} ms"));
+        rollog::info(
+            "loopback",
+            &format!("loopback shut down during exit in {loopback_ms} ms"),
+        );
         service.loopback_phase = "off".into();
         service.loopback_last_stop_ms = loopback_ms;
     }
@@ -1657,12 +1648,18 @@ async fn shutdown_service(service: &mut Service) -> (u64, String) {
     if let Some(engine) = service.engine.take() {
         for id in service.sending.drain() {
             if let Err(error) = engine.stop_send(id).await {
-                rollog::warn("stream", &format!("stop_send during shutdown failed: {error}"));
+                rollog::warn(
+                    "stream",
+                    &format!("stop_send during shutdown failed: {error}"),
+                );
             }
         }
         for peer in engine.peers() {
             if let Err(error) = engine.disconnect(peer.id).await {
-                rollog::warn("connect", &format!("disconnect during shutdown failed: {error}"));
+                rollog::warn(
+                    "connect",
+                    &format!("disconnect during shutdown failed: {error}"),
+                );
             }
         }
         let engine_started = Instant::now();
@@ -1728,8 +1725,8 @@ async fn run_service(
                         });
                         break;
                     }
-                    Some(Command::SetJitterPriority(priority)) => {
-                        service.apply_jitter_priority(priority).await;
+                    Some(Command::SetPeerJitterPriority { peer_id, priority }) => {
+                        service.set_peer_jitter_priority(peer_id, priority).await;
                     }
                     Some(command) => service.handle_command(command, &internal_tx),
                     None => break,
@@ -1775,7 +1772,10 @@ mod tests {
             parse_selftest_duration("loopback:8"),
             Some(Duration::from_secs(8))
         );
-        assert_eq!(parse_selftest_duration("loopback:0"), Some(Duration::from_secs(1)));
+        assert_eq!(
+            parse_selftest_duration("loopback:0"),
+            Some(Duration::from_secs(1))
+        );
         assert_eq!(parse_selftest_duration(""), None);
         assert_eq!(parse_selftest_duration("fast"), None);
     }
@@ -1787,38 +1787,6 @@ mod tests {
         assert_eq!(
             format_codec_summary(&always_low_delay),
             "48 kHz · 2 ch · Opus 160 kbps · 10 ms"
-        );
-    }
-
-    #[test]
-    fn jitter_priority_action_matrix() {
-        use settings::JitterPriority::{Latency, Stability};
-        // Same value never restarts, whether the engine is running or not.
-        assert_eq!(
-            jitter_priority_action(Latency, Latency, true),
-            JitterPriorityAction::Unchanged
-        );
-        assert_eq!(
-            jitter_priority_action(Stability, Stability, false),
-            JitterPriorityAction::Unchanged
-        );
-        // Changed while the engine is stopped is saved for the next start.
-        assert_eq!(
-            jitter_priority_action(Latency, Stability, false),
-            JitterPriorityAction::SaveOnly
-        );
-        assert_eq!(
-            jitter_priority_action(Stability, Latency, false),
-            JitterPriorityAction::SaveOnly
-        );
-        // Changed while the engine runs triggers the hot restart path.
-        assert_eq!(
-            jitter_priority_action(Latency, Stability, true),
-            JitterPriorityAction::RestartEngine
-        );
-        assert_eq!(
-            jitter_priority_action(Stability, Latency, true),
-            JitterPriorityAction::RestartEngine
         );
     }
 
@@ -1876,11 +1844,17 @@ mod tests {
         let local = stats(1, 0, 300, 0, 10, 80_000, 2);
         let remote = stats(1, 42_000, 900, 144_000, 20, 999_000, 77);
         let merged = effective_stats(local, Some(remote), false);
-        assert_eq!(merged.buffer_level_us, 80_000, "receiving keeps local buffer");
+        assert_eq!(
+            merged.buffer_level_us, 80_000,
+            "receiving keeps local buffer"
+        );
         assert_eq!(merged.underruns, 2, "receiving keeps local underruns");
         assert_eq!(merged.loss_pct_x100, 300, "receiving keeps local loss");
         assert_eq!(merged.codec.frame_ms, 10, "receiving keeps local codec");
-        assert_eq!(merged.rtt_us, 42_000, "missing local RTT falls back to peer");
+        assert_eq!(
+            merged.rtt_us, 42_000,
+            "missing local RTT falls back to peer"
+        );
         assert_eq!(merged.bitrate_bps, 144_000);
 
         // A stale/missing peer report leaves local playout metrics untouched.
@@ -1933,7 +1907,10 @@ mod tests {
             if check(&snap) {
                 return snap;
             }
-            assert!(Instant::now() < deadline, "timed out; last snapshot: {snap:?}");
+            assert!(
+                Instant::now() < deadline,
+                "timed out; last snapshot: {snap:?}"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -1948,7 +1925,11 @@ mod tests {
         let running = wait_until(Duration::from_secs(10), |s| {
             s.loopback.phase == "running" || s.loopback.phase == "error"
         });
-        assert_eq!(running.loopback.phase, "running", "{}", running.loopback.error);
+        assert_eq!(
+            running.loopback.phase, "running",
+            "{}",
+            running.loopback.error
+        );
         let with_stream = wait_until(Duration::from_secs(8), |s| s.metrics.has_stream);
         std::thread::sleep(Duration::from_secs(3));
         let live = snapshot();

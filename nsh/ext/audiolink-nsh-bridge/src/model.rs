@@ -129,6 +129,14 @@ pub struct PeerSnapshot {
     pub queue_rejects: u32,
     /// Stream id (0 = no stream yet).
     pub stream_id: u32,
+    /// Active receive jitter cap for this channel in ms (120 = latency, 250 = stability).
+    pub jitter_max_ms: u32,
+    /// Jitter priority label derived from the channel cap: `latency` or `stability`.
+    pub jitter_priority: String,
+    /// Revision of this channel's jitter policy (LWW conflict key).
+    pub jitter_policy_rev: u64,
+    /// Origin node hex of the current jitter policy record (empty when absent).
+    pub jitter_policy_origin: String,
 }
 
 /// A device advertised on the LAN via the UDP discovery beacon.
@@ -174,7 +182,7 @@ pub struct LoopbackSnapshot {
 /// Complete core snapshot rendered by the Windows NSH shell.
 #[derive(Debug, Clone, Default, PartialEq, JsObject, Serialize)]
 pub struct CoreSnapshot {
-    /// Lifecycle phase: `stopped` / `starting` / `restarting` / `running` / `error`.
+    /// Lifecycle phase: `stopped` / `starting` / `running` / `error`.
     pub phase: String,
     /// Local node display name.
     pub node_name: String,
@@ -192,8 +200,6 @@ pub struct CoreSnapshot {
     pub proto_version: String,
     /// Real codec summary from `EngineConfig.codec`.
     pub codec_summary: String,
-    /// Active receive jitter cap in ms (120 = latency priority, 250 = stability priority).
-    pub jitter_max_ms: u32,
     /// Capture backend name (`wasapi-loopback` / `none`).
     pub capture_backend: String,
     /// Playout backend name (`wasapi-render` / `none`).
@@ -250,12 +256,6 @@ pub struct SettingsSnapshot {
     pub core_log_file: String,
     /// Absolute path of the NSH runner log, empty when not configured.
     pub nsh_log_file: String,
-    /// Persisted jitter priority: `latency` or `stability`.
-    pub jitter_priority: String,
-    /// Where `jitter_priority` came from: `nsh-settings` or `default`.
-    pub jitter_priority_source: String,
-    /// Receive jitter cap in ms implied by `jitter_priority` (120 or 250).
-    pub jitter_max_ms: u32,
     /// Whether the NSH core directory already has an identity pair.
     pub identity_present: bool,
     /// Short fingerprint of the NSH identity, empty when absent/invalid.

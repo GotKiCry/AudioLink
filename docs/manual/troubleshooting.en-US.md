@@ -51,8 +51,7 @@ screenshot or exported CSV. Without these we can only guess.
 - Read the telemetry panel in this order: **loss, jitter p95, buffer level, underruns**;
 - Brief Wi-Fi disruptions trigger redundancy recovery and smooth concealment during missing playback frames or rebuffering. If audio remains unavailable, concealment fades out within 120 ms. Underruns still count missing frames even when concealment avoids silence;
 - 2.4 GHz congestion is the usual culprit: switch to 5 GHz or put both ends behind one router;
-- Buffer level pinned at the cap (about 120 ms) means heavy jitter; steadily growing underruns mean the link
-  cannot keep up;
+- Buffer level pinned at the cap of the selected per-device policy (120 ms for Latency first, 250 ms for Stability first) means heavy jitter; steadily growing underruns mean the link cannot keep up;
 - **On weak links the bitrate drops automatically** (adaptive). That is by design, not a fault;
 - Bluetooth headsets add 100-200 ms at the OS level, unrelated to AudioLink.
 
@@ -114,6 +113,6 @@ Desktop device cards show network latency (RTT), audio packet loss, cumulative u
 
 Loss is the receiver's latest one-second percentage of missing audio packets after redundancy/retransmission recovery. Late arrivals and playback underruns are separate: 0.00% loss can still accompany audible gaps. A dash means no valid data; desktop receiver reports expire after three seconds.
 
-Wi-Fi jitter can raise the buffer target up to the selected cap: Latency first (default) caps it at 120 ms; Stability first raises it to 250 ms for steadier playback at the cost of higher latency. The target falls one step after five consecutive stable seconds; recovery from the highest to the lowest target takes about 25 continuously stable seconds. Concealment softens short gaps but cannot reconstruct the original missing sound.
+Wi-Fi jitter can raise the buffer target up to the cap chosen on that device channel: Latency first (default) caps it at 120 ms; Stability first raises it to 250 ms for steadier playback at the cost of higher latency. The per-device selection applies live to that channel only and syncs to the other end automatically. The target falls one step after five consecutive stable seconds; recovery from the highest to the lowest target takes about 25 continuously stable seconds. Concealment softens short gaps but cannot reconstruct the original missing sound.
 
 Android always sends 10 ms frames; as a receiver its output queue target is 20 ms for 10 ms frames and 30 ms for legacy 20 ms senders. Single-source playback without an epoch schedule also reclaims sustained backlog across the engine and Android output queues, smoothing the next audio boundary. The diagnostic Full setting disables this backlog control for comparison. Neither the output target nor network RTT measures total audible latency.

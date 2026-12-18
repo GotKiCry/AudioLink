@@ -216,6 +216,20 @@ pub struct SetMutePayload {
     pub mute: bool,
 }
 
+/// `SET_JITTER_POLICY`（`0x23`，双方）：按连接通道同步接收抖动上限。
+///
+/// `jitter_max_ms` 合法范围 `60..=500`（`MIN_JITTER_MAX_MS..=MAX_JITTER_MAX_MS`）；
+/// `rev` 为单调递增修订号。发送方身份（origin）由已认证连接的对端 `NodeId` 推断，
+/// 不放进载荷（禁止伪造来源）。冲突按 `(rev, origin NodeId)` 做 LWW：修订高者胜，
+/// 同修订 `NodeId` 大者胜。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetJitterPolicyPayload {
+    /// 接收抖动上限（ms），合法范围 `60..=500`。
+    pub jitter_max_ms: u16,
+    /// 策略修订号（本地修改每次 +1；初始默认记录为 0）。
+    pub rev: u64,
+}
+
 /// `CLOCK_RESULT`（`0x30`，主机 → 接收端）：用于对端诊断。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockResultPayload {

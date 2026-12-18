@@ -32,6 +32,8 @@ import com.gotkicry.audiolink.capture.MediaProjectionRequestActivity
 import com.gotkicry.audiolink.core.EngineStartConfig
 import com.gotkicry.audiolink.core.FfiException
 import com.gotkicry.audiolink.core.LocalStatus
+import com.gotkicry.audiolink.core.PeerView
+import com.gotkicry.audiolink.core.applyPeerJitterPolicy
 import com.gotkicry.audiolink.core.connect
 import com.gotkicry.audiolink.core.disconnectPeer
 import com.gotkicry.audiolink.core.engineStart
@@ -39,6 +41,7 @@ import com.gotkicry.audiolink.core.engineStop
 import com.gotkicry.audiolink.core.localPeerGain
 import com.gotkicry.audiolink.core.peers
 import com.gotkicry.audiolink.core.setLocalPeerGain
+import com.gotkicry.audiolink.core.setPeerJitterPolicy
 import com.gotkicry.audiolink.core.startSend
 import com.gotkicry.audiolink.core.stopSend
 import com.gotkicry.audiolink.core.telemetry
@@ -124,8 +127,15 @@ class AudioLinkService : Service() {
         /** UI → 服务：断开某台设备（对端若是发起方会自己重拨回来）。 */
         const val ACTION_DISCONNECT_PEER = "com.gotkicry.audiolink.action.DISCONNECT_PEER"
 
+        /** UI → 服务：按通道修改某台设备的延迟/稳定优先（双端同步、实时生效）。 */
+        const val ACTION_SET_PEER_JITTER_PRIORITY =
+            "com.gotkicry.audiolink.action.SET_PEER_JITTER_PRIORITY"
+
         /** 目标设备的完整指纹（`PeerView.idHex`）—— 多设备时短码可能撞车。 */
         const val EXTRA_PEER_ID = "peer_id"
+
+        /** 通道抖动策略的 wire 值（`latency` / `stability`）。 */
+        const val EXTRA_JITTER_PRIORITY = "jitter_priority"
 
 // 增益的上限与默认值搬到了 [LocalGainPolicy]：它们和"点一下静音该设成多少"是同一件事，
 // 分居两处迟早会漂移。
@@ -177,6 +187,21 @@ class AudioLinkService : Service() {
                 Intent(context, AudioLinkService::class.java)
                     .setAction(ACTION_DISCONNECT_PEER)
                     .putExtra(EXTRA_PEER_ID, peerIdHex),
+            )
+        }
+
+        /**
+         * UI 入口：按通道设置某台已连接设备的延迟/稳定优先。
+         *
+         * 实时生效只影响目标通道（不重启引擎/不影响其他设备），由内核同步到对端并返回新修订；
+         * 服务在 IO 线程把返回记录按完整指纹持久化，下次连接/重启后恢复并同步。
+         */
+        fun setPeerJitterPriority(context: Context, peerIdHex: String, priority: JitterPriority) {
+            context.startService(
+                Intent(context, AudioLinkService::class.java)
+                    .setAction(ACTION_SET_PEER_JITTER_PRIORITY)
+                    .putExtra(EXTRA_PEER_ID, peerIdHex)
+                    .putExtra(EXTRA_JITTER_PRIORITY, priority.wire),
             )
         }
 
@@ -254,14 +279,6 @@ class AudioLinkService : Service() {
         )
 
         /**
-         * 当前存活的 [AudioLinkService] 实例（主线程生命周期登记：`onCreate` 写入、
-         * `onDestroy` 清除）。延迟/稳定优先在 UI 线程调用 companion 的 [setJitterPriority]，
-         * 需要热重启引擎时只对这个实例的主线程 post；已销毁的旧实例绝不会被操作。
-         */
-        @Volatile
-        private var activeInstance: AudioLinkService? = null
-
-        /**
          * 服务与 UI 之间的状态通道。
          *
          * 为什么放 `companion`（进程级）而不是靠 bind：Activity 与服务生命周期互相独立
@@ -300,60 +317,9 @@ class AudioLinkService : Service() {
         @Volatile
         private var requestedQueueTargetFrames: Int = LowLatencyDefaults.initialQueueTargetFrames()
 
-        /**
-         * 延迟/稳定优先的**会话内镜像**（值来自 [JitterPriorityPreference]，服务创建时读一次）。
-         *
-         * 与 [requestedQueueTargetFrames] 同域（companion）的理由：偏好的读写发生在
-         * **没有 Service 实例**的时刻 —— [setJitterPriority] 由 UI 直接调用（此服务未必在跑）。
-         * **唯一消费者是引擎接线**（`engineStart` 现取，见那里的注释）。
-         * UI 一律读 [JitterPriorityPreference]（盘的唯一真相）。
-         */
-        @Volatile
-        private var jitterPriority: JitterPriority = JitterPriority.DEFAULT
-
         /** UI 请求：把环统计的「区间增量」基线挪到当前值。 */
         @Volatile
         private var ringWindowResetRequested: Boolean = false
-
-        // ---- 延迟/稳定优先：持久化 + 引擎抖动上限热切换 ----
-
-        /**
-         * UI → 服务：切换延迟/稳定优先。**落盘 + 更新会话镜像；引擎在跑则自动重启引擎立即生效**。
-         *
-         * 1. **落盘**（[JitterPriorityPreference.write]）：作为下次冷启动的持久偏好；
-         * 2. **更新会话镜像**：让 `engineStart` 立刻读到新上限（延迟优先 120 ms / 稳定优先 250 ms）；
-         * 3. **热重启引擎**（仅当值变化且引擎正在运行/启动时）：把 `stopEngine(); startEngine()`
-         *    投递到既有 Service 实例主线程串行执行（见 [JitterPriorityHotApply]）。`engineStart`
-         *    在 `engineOperations` 队列里位于 stop 之后，重新读取新的 [jitterPriority] 生效。
-         *
-         * 只重建内核引擎，前台服务、通知与 AudioTrack 播放器都不动；当前连接与音频流会短暂中断，
-         * 重启后需要重新连接/协商。引擎没在跑时只保存偏好，下次启动自然生效。
-         * 切换不改变播放水位默认值（水位只跟随协商帧长，见 [applyNegotiatedFrameWatermark]）。
-         */
-        fun setJitterPriority(context: Context, priority: JitterPriority) {
-            val previous = JitterPriorityPreference.read(context)
-            JitterPriorityPreference.write(context, priority)
-            jitterPriority = priority
-            val valueChanged = previous != priority
-            if (!valueChanged) return
-            val instance = activeInstance ?: return
-            instance.mainHandler.post {
-                if (instance.destroyed || activeInstance !== instance) return@post
-                val desired = jitterPriority
-                val engineNeedsNewValue = instance.engineJitterPriority != desired
-                if (!JitterPriorityHotApply.shouldRestartEngine(
-                        valueChanged = engineNeedsNewValue,
-                        engineActive = instance.engineLifecycle.isActive,
-                    )
-                ) {
-                    return@post
-                }
-                // 与发送源跨态切换同一安全路径：清旧对端快照 + 停止旧引擎，
-                // 新的 start 排在进程级队列里 stop 完成之后，重新读取新 jitterPriority。
-                instance.stopEngine()
-                instance.startEngine()
-            }
-        }
 
         /** UI → 服务：把「溢出/读空」的区间增量基线挪到当前值（累计值不受影响）。 */
         fun resetRingWindow() {
@@ -464,16 +430,10 @@ class AudioLinkService : Service() {
     private var engineStatus: LocalStatus? = null
     private var engineError: String? = null
 
-    /** 本次引擎启动实际传给内核的延迟/稳定优先值；用于合并重复/连点触发的重启请求。 */
-    @Volatile
-    private var engineJitterPriority: JitterPriority? = null
-
     private val engineLifecycle = EngineLifecycle(
         queue = engineOperations,
         startEngine = {
             withContext(Dispatchers.IO) {
-                val priority = AudioLinkService.jitterPriority
-                engineJitterPriority = priority
                 engineStart(
                     EngineStartConfig(
                         nodeName = Build.MODEL.orEmpty().ifBlank { "Android" },
@@ -483,13 +443,11 @@ class AudioLinkService : Service() {
                         // 不声明的话，内录/麦克风已经可用而对端永远不知道（见 [declaredCapabilities]）。
                         capabilities = declaredCapabilities(),
                         // 低延迟开关已移除：内核始终以 10 ms Opus 帧（m1_low_delay_tight()）启动；
-                        // 这里只传延迟优先 / 稳定优先对应的接收端抖动上限（120 / 250 ms）。
+                        // 新对端一律默认延迟优先 120 ms。每个已连接对端通道的 120/250 ms
+                        // 策略由 `refreshPeersAsync` 恢复持久化记录并经引擎按 peer 动态应用/同步。
                         // 接收方向仍按对端 `OPEN_STREAM.codec_prefs` 跟随帧长解码，
                         // 壳侧用协商结果同步播放水位（见 [applyNegotiatedFrameWatermark]）。
-                        //
-                        // 读会话镜像而非回读 SharedPreferences：镜像由 onCreate 从盘上读入、
-                        // 切换时同步更新，避免同一次会话里盘与内存分歧。
-                        jitterMaxMs = priority.jitterMaxMs.toUInt(),
+                        jitterMaxMs = JitterPriority.DEFAULT.jitterMaxMs.toUInt(),
                     ),
                     playout = pcmFeed,
                     capture = captureArgument(),
@@ -554,8 +512,6 @@ class AudioLinkService : Service() {
         val s = _state.value
         writer.println(
             "ui: playing=${s.playing} engine=${s.engineRunning} " +
-                "jitterPriority=${AudioLinkService.jitterPriority.wire} " +
-                "jitterMaxMs=${AudioLinkService.jitterPriority.jitterMaxMs} " +
                 "trackUnderruns=${s.trackUnderruns} sourceUnderruns=${s.sourceUnderruns} " +
                 "ring=${s.ringBufferedFrames}/${s.ringCapacityFrames} " +
                 "ringOverflow=${s.ringOverflowFrames} ringUnderruns=${s.ringUnderruns} " +
@@ -587,6 +543,7 @@ class AudioLinkService : Service() {
                             "rejectConceal=${p.rejectConceal} " +
                             "rejectReal=${p.rejectReal} queueHighWater=${p.queueHighWater} " +
                             "playoutResets=${p.playoutResets} " +
+                            "jitterMaxMs=${p.jitterMaxMs} jitterRev=${p.jitterPolicyRev} " +
                             "holeHist=${p.holeHist.joinToString(",", "[", "]")}"
                     } ?: "kernel.bc: 无对端"
                 },
@@ -598,10 +555,8 @@ class AudioLinkService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        activeInstance = this
         createChannel()
-        // 延迟/稳定优先：服务创建时把持久化偏好读进会话镜像，水位回到初始默认值；
-        // 运行中切换由 companion 的 setJitterPriority 投递到本实例主线程热重启引擎。
+        // 播放水位回到初始默认值；通道抖动策略按对端持久化，连接后由 peers 刷新恢复。
         applyStartupDefaults()
         // 区间口径要在**服务创建时**就起算：环计数从这个实例的 0 开始，
         // 若时长留在"未开始"状态，UI 会出现"区间时长 0 s 而增量 4000 万帧"这种自相矛盾的读数。
@@ -610,13 +565,12 @@ class AudioLinkService : Service() {
     }
 
     /**
-     * 服务创建时从持久化读一次延迟/稳定优先，落到会话镜像；水位回到初始默认值。
+     * 服务创建时把播放水位重置回初始默认值。
      *
-     * **幂等，且刻意"覆盖式"**：每次服务创建都按盘上的值重置一次。
-     * 旧 `low_latency` 键不会被读取（开关已移除，旧配置直接忽略）。
+     * 旧全局 `low_latency` / `jitter_priority` 键不再读取（全局入口已移除，旧配置直接忽略）；
+     * 每通道抖动策略保存在 `jitter_peer_policy.<指纹>` 键下，由 peers 刷新按对端恢复。
      */
     private fun applyStartupDefaults() {
-        AudioLinkService.jitterPriority = JitterPriorityPreference.read(this)
         requestedQueueTargetFrames = LowLatencyDefaults.initialQueueTargetFrames()
     }
 
@@ -748,6 +702,15 @@ class AudioLinkService : Service() {
                 disconnectPeerNow(intent?.getStringExtra(EXTRA_PEER_ID).orEmpty())
                 return START_STICKY
             }
+
+            ACTION_SET_PEER_JITTER_PRIORITY -> {
+                startForegroundWithTypes()
+                applyPeerJitterPriority(
+                    intent?.getStringExtra(EXTRA_PEER_ID).orEmpty(),
+                    intent?.getStringExtra(EXTRA_JITTER_PRIORITY).orEmpty(),
+                )
+                return START_STICKY
+            }
         }
         startForegroundWithTypes(getString(R.string.notif_starting))
         startPlayback()
@@ -774,8 +737,6 @@ class AudioLinkService : Service() {
     }
 
     override fun onDestroy() {
-        // 先摘掉活跃实例登记：之后 companion::setJitterPriority 不会再向这个已销毁实例投递操作。
-        if (activeInstance === this) activeInstance = null
         // 必须先失效发布权限：音频/引擎收尾可能晚于新的 Service 实例。
         destroyed = true
         // **顺序不变量：采集必须在引擎停止之前关掉。**
@@ -1157,6 +1118,84 @@ class AudioLinkService : Service() {
             }
             refreshState()
         }
+    }
+
+    /**
+     * 按通道修改某台已连接设备的延迟/稳定优先（实时生效、不重启引擎）。
+     *
+     * 内核返回更新后的 `rev / origin`，这里按完整指纹落盘；失败（例如对端刚断开）写进
+     * [lastError] 让 UI 显示，不静默成功。同步到对端的 `SET_JITTER_POLICY` 由内核完成。
+     */
+    private fun applyPeerJitterPriority(peerId: String, priorityWire: String) {
+        val peerIdHex = peerId.trim()
+        if (peerIdHex.isEmpty()) return
+        val priority = JitterPriority.fromWire(priorityWire)
+        engineScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val peer = setPeerJitterPolicy(peerIdHex, priority.jitterMaxMs.toUInt())
+                    PeerJitterPolicyPreference.write(
+                        this@AudioLinkService,
+                        peer.idHex,
+                        PeerJitterPolicyRecord(
+                            jitterMaxMs = peer.jitterMaxMs.toInt(),
+                            rev = peer.jitterPolicyRev.toLong(),
+                            originHex = peer.jitterPolicyOrigin.orEmpty(),
+                        ),
+                    )
+                    peer.idShort
+                }
+            }
+            result.fold(
+                onSuccess = {
+                    lastError = null
+                    refreshState()
+                },
+                onFailure = { error ->
+                    lastError = "设置通道抖动策略失败：${ffiContextOf(error).orEmpty().ifEmpty { error.message ?: error.javaClass.simpleName }}"
+                    refreshState()
+                },
+            )
+        }
+    }
+
+    /**
+     * 按对端身份恢复/持久化通道抖动策略（在 IO 线程运行，与 `peers()` 同一趟）。
+     *
+     * 1. 盘上有记录 → 调 FFI `applyPeerJitterPolicy`：内核只在记录按 LWW 严格更新时才采纳并
+     *    同步对端（重连/重启后恢复；相等或更旧不重发，不形成消息风暴）。
+     * 2. 内核当前记录 `rev > 0` 且与盘上不同 → 落盘（收到对端同步后的值也随之保存）。
+     */
+    private suspend fun restoreAndPersistPeerPolicies(rawPeers: List<PeerView>): List<PeerView> {
+        val context = this@AudioLinkService.applicationContext
+        val resolved = ArrayList<PeerView>(rawPeers.size)
+        for (peer in rawPeers) {
+            val saved = PeerJitterPolicyPreference.read(context, peer.idHex)
+            var current = peer
+            if (saved != null) {
+                val applied = runCatching {
+                    applyPeerJitterPolicy(
+                        peer.idHex,
+                        saved.jitterMaxMs.toUInt(),
+                        saved.rev.toULong(),
+                        saved.originHex,
+                    )
+                }.getOrNull()
+                if (applied != null) current = applied
+            }
+            if (current.jitterPolicyRev > 0uL) {
+                val record = PeerJitterPolicyRecord(
+                    jitterMaxMs = current.jitterMaxMs.toInt(),
+                    rev = current.jitterPolicyRev.toLong(),
+                    originHex = current.jitterPolicyOrigin.orEmpty(),
+                )
+                if (record != saved) {
+                    PeerJitterPolicyPreference.write(context, current.idHex, record)
+                }
+            }
+            resolved.add(current)
+        }
+        return resolved
     }
 
     /**
@@ -1579,7 +1618,7 @@ class AudioLinkService : Service() {
 
                 var snapshots: List<PeerSnapshot> = emptyList()
                 try {
-                    snapshots = peers().map { peer ->
+                    snapshots = restoreAndPersistPeerPolicies(peers()).map { peer ->
                         PeerSnapshot(
                             idShort = peer.idShort,
                             // 完整指纹：按设备控制（音量/断开）要传它，短码在多设备时可能撞车。
@@ -1609,6 +1648,7 @@ class AudioLinkService : Service() {
                             holeHist = peer.holeHist.map { it.toLong() },
                             queueHighWater = peer.queueHighWater.toLong(),
                             playoutResets = peer.playoutResets.toLong(),
+                            jitterMaxMs = peer.jitterMaxMs.toInt(),
                         )
                     }
                 } catch (e: CancellationException) {

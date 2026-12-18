@@ -56,12 +56,13 @@ pub use measure::MeasurementTap;
 pub use payload::{
     ByePayload, ClockResultPayload, CloseStreamPayload, CodecPref, ErrorPayload, HelloAckPayload,
     HelloPayload, OpenStreamAckPayload, OpenStreamPayload, PingPayload, STREAM_ID_ALL,
-    SetGainPayload, SetMutePayload, SourceKind, StreamStatsPayload, decode_payload, encode_payload,
+    SetGainPayload, SetJitterPolicyPayload, SetMutePayload, SourceKind, StreamStatsPayload,
+    decode_payload, encode_payload,
 };
 pub use runtime::{
     CaptureFactory, DEFAULT_JITTER_MAX_MS, Engine, EngineConfig, EngineEvent, GroupMember,
-    GroupSnapshot, MAX_JITTER_MAX_MS, MIN_JITTER_MAX_MS, PeerCapabilities, PeerStatus,
-    PlayoutFactory, STABLE_JITTER_MAX_MS, StreamAxis,
+    GroupSnapshot, MAX_JITTER_MAX_MS, MIN_JITTER_MAX_MS, PeerCapabilities, PeerJitterPolicy,
+    PeerStatus, PlayoutFactory, STABLE_JITTER_MAX_MS, StreamAxis,
 };
 pub use session::{SessionEvent, SessionMachine, SessionState, SessionTransition, next_state};
 pub use silence::{

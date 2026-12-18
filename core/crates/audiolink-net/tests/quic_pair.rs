@@ -330,11 +330,11 @@ async fn 读数据报缓冲不足返回err() {
 }
 
 // ---------------------------------------------------------------------------
-// 验收 ④：24 个 OpCode 全扫往返一致
+// 验收 ④：全部 OpCode 全扫往返一致
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn 控制帧20个opcode全扫往返一致() {
+async fn 控制帧全部opcode全扫往返一致() {
     let pair = pair().await;
 
     // 每条命令一个可区分的 (request_id, 载荷)：长度覆盖 0 / 1 / 中间值，内容含 0x00 与 0xFF 边界。
@@ -349,9 +349,10 @@ async fn 控制帧20个opcode全扫往返一致() {
             (*op, request_id, payload)
         })
         .collect();
-    // M4 新增 RECEIVER_EPOCH（0x44）、再删掉配对用的 0x03–0x07 五条之后是 20 条；
+    // M4 新增 RECEIVER_EPOCH（0x44）、按通道抖动策略新增 SET_JITTER_POLICY（0x23）、
+    // 再删掉配对用的 0x03–0x07 五条之后是 21 条；
     // 这条断言是「协议表变化」的显式确认点。
-    assert_eq!(expected.len(), 20, "§4.1 命令表共 20 条");
+    assert_eq!(expected.len(), 21, "§4.1 命令表共 21 条");
 
     let mut client = pair
         .client
