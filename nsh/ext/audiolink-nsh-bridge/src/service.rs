@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -609,6 +609,13 @@ struct Service {
     evidence: Option<EvidenceWriter>,
 }
 
+/// Default broadcast state from persisted `broadcastPaused`: missing/false means
+/// broadcast is armed automatically (`wants_broadcast = true`); a saved manual
+/// pause keeps it paused across service restarts and new connections.
+fn initial_wants_broadcast(core_dir: &Path) -> bool {
+    !settings::read_broadcast_paused(core_dir)
+}
+
 impl Service {
     fn new(snapshot: Arc<Mutex<CoreSnapshot>>) -> Self {
         let selftest = std::env::var("AUDIOLINK_NSH_SELFTEST")
@@ -624,6 +631,7 @@ impl Service {
         let peer_policies: HashMap<_, _> = settings::read_peer_jitter_policies(&data_dir)
             .into_iter()
             .collect();
+        let wants_broadcast = initial_wants_broadcast(&data_dir);
         Self {
             snapshot,
             data_dir,
@@ -642,7 +650,9 @@ impl Service {
             capture_device: Arc::new(Mutex::new(String::new())),
             playout_device: Arc::new(Mutex::new(String::new())),
             loopback_device: Arc::new(Mutex::new(String::new())),
-            wants_broadcast: false,
+            // 默认连接后自动广播（broadcastPaused 缺失/损坏时为 false）；
+            // 用户手动暂停后持久化为 true，重启后保持暂停、新连接不自动恢复。
+            wants_broadcast,
             sending: HashSet::new(),
             send_pending: HashSet::new(),
             stop_pending: HashSet::new(),
@@ -667,10 +677,11 @@ impl Service {
         rollog::info(
             "service",
             &format!(
-                "starting engine: node={:?} data_dir={} default_jitter_max_ms={} codec={:?} requested_port={}",
+                "starting engine: node={:?} data_dir={} default_jitter_max_ms={} broadcast_armed={} codec={:?} requested_port={}",
                 self.node_name,
                 self.data_dir.display(),
                 DEFAULT_JITTER_MAX_MS,
+                self.wants_broadcast,
                 self.codec_summary,
                 self.requested_port
             ),
@@ -789,10 +800,21 @@ impl Service {
     fn handle_command(&mut self, command: Command, internal_tx: &UnboundedSender<Internal>) {
         match command {
             Command::SetBroadcast(on) => {
-                rollog::info("shell", &format!("broadcast armed={on}"));
+                rollog::info(
+                    "shell",
+                    &format!("broadcast armed={on}; persisting broadcastPaused={}", !on),
+                );
                 self.wants_broadcast = on;
                 self.send_failed.clear();
-                self.last_error.clear();
+                if let Err(error) = settings::set_broadcast_paused(&self.data_dir, !on) {
+                    rollog::error(
+                        "settings",
+                        &format!("persist broadcastPaused failed: {error}"),
+                    );
+                    self.last_error = format!("保存广播暂停状态失败：{error}");
+                } else {
+                    self.last_error.clear();
+                }
             }
             Command::SetPeerJitterPriority { .. } => {
                 // Handled by the async arm in `run_service` (needs engine await).
@@ -1788,6 +1810,24 @@ mod tests {
             format_codec_summary(&always_low_delay),
             "48 kHz · 2 ch · Opus 160 kbps · 10 ms"
         );
+    }
+
+    #[test]
+    fn broadcast_defaults_to_armed_and_honors_persisted_pause() {
+        let dir = std::env::temp_dir().join(format!(
+            "audiolink-nsh-broadcast-default-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            initial_wants_broadcast(&dir),
+            "缺少 broadcastPaused 时默认自动广播"
+        );
+        settings::set_broadcast_paused(&dir, true).unwrap();
+        assert!(!initial_wants_broadcast(&dir), "持久化暂停后重启仍保持暂停");
+        settings::set_broadcast_paused(&dir, false).unwrap();
+        assert!(initial_wants_broadcast(&dir), "恢复广播后持久化为未暂停");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn stats(

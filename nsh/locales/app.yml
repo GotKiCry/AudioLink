@@ -76,9 +76,9 @@ status.receiving:
   en: Receiving from %{name}
   zh-CN: 正在接收 %{name}
 
-action.start:
-  en: Start broadcast
-  zh-CN: 开始广播
+action.resume:
+  en: Resume broadcast
+  zh-CN: 恢复广播
 
 action.pause:
   en: Pause broadcast
@@ -836,9 +836,9 @@ tray.show:
   en: "Show main window"
   zh-CN: "显示主窗口"
 
-tray.start:
-  en: "Start broadcast"
-  zh-CN: "开始广播"
+tray.resume:
+  en: "Resume broadcast"
+  zh-CN: "恢复广播"
 
 tray.pause:
   en: "Pause broadcast"

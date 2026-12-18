@@ -37,23 +37,36 @@ test("desktop console renders the real core state and toggles broadcast", async 
   expect(app.texts()).not.toContain("网络往返");
   expect(app.texts()).not.toContain("缓冲水位");
 
-  // Start from a known paused state (service state is shared across cases).
-  if (Core.snapshot().broadcasting) {
-    await app.press("text:暂停广播");
-    await waitSnapshot((next) => !next.broadcasting);
+  // Broadcasting is armed by default (broadcastPaused defaults to false). If an
+  // earlier manual run left the service paused, resume first to reach the armed state.
+  const initialBroadcasting = Core.snapshot().broadcasting;
+  if (!initialBroadcasting) {
+    await app.press("text:恢复广播");
+    await waitSnapshot((next) => next.broadcasting);
   }
-  expect(app.texts()).toContain("开始广播");
-
-  await app.press("text:开始广播");
-  await waitSnapshot((next) => next.broadcasting);
+  expect(Core.snapshot().broadcasting).toBe(true);
   expect(Core.snapshot().broadcastTargets).toBe(0);
   await app.waitFor("text:暂停广播");
   expect(app.texts()).toContain("已开启广播 · 等待对端");
 
+  // Manual pause persists broadcastPaused=true and switches both page/tray labels.
   await app.press("text:暂停广播");
   await waitSnapshot((next) => !next.broadcasting);
-  await app.waitFor("text:开始广播");
+  await app.waitFor("text:恢复广播");
   expect(app.texts()).toContain("未在广播");
+  expect(app.texts()).not.toContain("暂停广播");
+
+  // Resume persists broadcastPaused=false and returns to the default armed state.
+  await app.press("text:恢复广播");
+  await waitSnapshot((next) => next.broadcasting);
+  await app.waitFor("text:暂停广播");
+  expect(app.texts()).toContain("已开启广播 · 等待对端");
+
+  // Leave the service's persisted pause preference as it was before this test.
+  if (!initialBroadcasting) {
+    await app.press("text:暂停广播");
+    await waitSnapshot((next) => !next.broadcasting);
+  }
 });
 
 test("per-device metric formatting uses each peer's own readings and dashes for missing", () => {

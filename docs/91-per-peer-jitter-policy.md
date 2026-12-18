@@ -275,3 +275,78 @@
   （Windows bridge / Android）统一传 120。若未来彻底废弃需另行清理配置面。
 - 既有负载敏感 flake（`queue_reject_burst`、`tone_to_silence`、`multi_session`）本轮全量通过，
   但历史记录仍在，未改阈值。
+
+## 11. 追加需求（2026-12-18）：连接后默认自动广播，可手动暂停并记住
+
+Owner 追加需求（item 35）：连接后应默认开始广播，不需要用户手动点开始；用户可以手动关闭暂停。
+
+### 11.1 Windows NSH 服务（`nsh/ext/audiolink-nsh-bridge`）
+
+- `settings.rs` 新增 `read_broadcast_paused(core_dir) -> bool` 与
+  `set_broadcast_paused(core_dir, paused)`：持久化键为 `core/settings.json` 的
+  `broadcastPaused`（JSON boolean），缺失/损坏/类型错误默认 `false`；写入保留文件里的其他键与
+  `peerJitterPolicies`，只写 NSH 自己的 core 目录。
+- `Service::new` 通过 `initial_wants_broadcast` 读取 `broadcastPaused`，
+  `wants_broadcast = !broadcast_paused`：默认 `true`（已开启广播）。启动日志记录
+  `broadcast_armed`。
+- 既有 `reconcile`（200 ms 目标）在 `wants_broadcast && peer.state.is_streaming()` 时自动对
+  streaming peer 发起 `start_send`，因此默认状态下对端一连上即自动推流，无需再点「开始广播」。
+- `Command::SetBroadcast(on)`：
+  - 更新 `wants_broadcast = on` 并持久化 `broadcastPaused = !on`（失败写 `last_error` 并记日志）；
+  - 暂停（`on=false`）时 `reconcile` 对正在发送的对端调用 `stop_send`，之后新连接因
+    `wants_broadcast=false` 不会自动恢复；恢复（`on=true`）后 streaming 对端重新自动 `start_send`；
+  - 跨服务/应用重启保持：暂停后重启仍为暂停，恢复后重启仍为默认自动广播。
+- `Core.setBroadcast` 桥接导出面不变，命令语义与快照 `broadcasting`（= `wants_broadcast`）不变。
+- 新增 bridge 单测 `settings::tests::broadcast_paused_roundtrip_defaults_false_and_preserves_peer_policies`：
+  默认 false、true/false 往返、损坏值回落 false、保留 per-peer 抖动策略表。
+
+### 11.2 Windows NSH UI（`nsh/App.tsx` / `nsh/locales/app.yml`）
+
+- 页面主按钮与托盘菜单：默认/已开启广播时显示 **暂停广播**（`Pause broadcast`）；用户暂停后显示
+  **恢复广播**（`Resume broadcast`）。locale 键 `action.start` / `tray.start` 更名为
+  `action.resume` / `tray.resume`，值为 `Resume broadcast` / `恢复广播`；`action.pause` /
+  `tray.pause` 保持 `Pause broadcast` / `暂停广播`。
+- `nsh/App.test.tsx` 更新真实 core 用例：默认/恢复到已开启状态显示「暂停广播」；点击后快照
+  `broadcasting=false`、按钮/页面显示「恢复广播」与「未在广播」；再点「恢复广播」回到已开启状态，
+  并在用例末尾恢复进入前的持久化暂停偏好（不污染本机设置）。
+
+### 11.3 Android 侧确认
+
+- Android 侧本次**未改代码**，保持既有 `SenderStateMapper.shouldAutoStartSend`（仅对
+  `sessionInbound` 且连接+采集就绪时自动推流）与 `manualStopFor` / `autoStartedFor` 手动停止记忆；
+  `SenderStateMapperTest` 继续覆盖「手动 stop 只阻止该设备」「同一设备只自动一次」等规则。
+- 本轮重新执行 Android 全量单测（29 suites / 246 tests / 0 failures / 0 errors）并确认
+  `SenderStateMapperTest` 通过；既有 `peerState == idle` 口径/注释中的历史限制未改动。
+
+### 11.4 本轮验证与构建产物
+
+| 命令 | 结果 |
+|---|---|
+| `pwsh nsh/tools/nsh.ps1 check` | 通过 |
+| `pwsh nsh/tools/nsh.ps1 test` | **51 tests：50 passed / 0 failed / 1 skipped**（新增 bridge `broadcast_paused_roundtrip...` 与 service `broadcast_defaults_to_armed_and_honors_persisted_pause` 单测；Windows App 广播默认/暂停/恢复用例通过；`loopback_real_wasapi` 需真实 WASAPI 端点） |
+| `pwsh nsh/tools/build-android-bundle.ps1` | 通过；`bundle.js` 92,259 B / `bundle.nshc` 126,328 B |
+| `pwsh tools/gradlew.ps1 -JavaHome 'C:\Users\liuzh\scoop\apps\corretto17-jdk\current' testDebugUnitTest`（单独复跑 `SenderStateMapperTest`） | **BUILD SUCCESSFUL**；全量结果 29 suites / 246 tests / 0 failures / 0 errors / 0 skipped |
+| `pwsh tools/gradlew.ps1 -JavaHome 'C:\Users\liuzh\scoop\apps\corretto17-jdk\current' testDebugUnitTest assembleDebug` | **BUILD SUCCESSFUL**（重新打入 Android NSH bundle） |
+| `pwsh nsh/tools/package-windows.ps1` | 通过；重建 release runner、NSH bundle、zip 与安装器 |
+
+本轮最终产物（取代 §8 的中间构建哈希，未提交、未上传）：
+
+| 产物 | 大小（字节） | SHA-256 |
+|---|---:|---|
+| `android/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk` | 68,444,859 | `18DE2F761997C9FD39DF573C21C1D5F0415747002CAC1534BE2BFABF9D33E3B4` |
+| `android/app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk` | 48,293,789 | `EF885E19F90679A5A3DF02EF68DB93BE96AF9103E6F7EB8515BE723A160C903E` |
+| `nsh/.nsh/out/AudioLink/AudioLink.exe` | 37,231,616 | `2E595650AC2A6110585BE84D51155BCF6357AC4B516737D69CE9B952DBE704A3` |
+| `nsh/.nsh/out/AudioLink-setup.exe` | 19,147,372 | `05CF8471328D395D52DD7D7ED5CBCD09D9B3803A718A8F0B52A3EFB0D0B06F0A` |
+| `nsh/.nsh/out/AudioLink.zip` | 25,983,733 | `2396D09FF6CF131F4087B0F7B38FF1FD64AFEC65AB081E2816AB40E460E78332` |
+
+### 11.5 未验 / 风险（本轮追加）
+
+- **真实双机自动开始广播未验**：默认 `wants_broadcast=true` → `reconcile` 自动 `start_send` 的逻辑
+  由代码路径、设置单测与 UI 状态切换测试验证；未在真实 Windows + Android 对端连接上抓取
+  `start_send` 后实际音频帧/日志，也未验证暂停后新设备接入确实保持暂停。
+- **重启后暂停状态 UI 复现未单独做端到端取证**：`broadcastPaused` 读写往返由 bridge 单测覆盖；
+  App.test 在末尾恢复原偏好，未在测试中显式重启服务验证跨进程恢复（服务重启读取同一
+  `core/settings.json` 的路径较短）。
+- **Android 自动推流沿用既有实现**：`shouldAutoStartSend` 的 `peerState == idle` 门槛及其历史
+  局限未在本轮修改，需真机验收时留意；本轮只确认未回归。
+- 其余未验项同 §10（真机多设备抖动同步、250 ms 听感、Android 播放线程长尾等）。

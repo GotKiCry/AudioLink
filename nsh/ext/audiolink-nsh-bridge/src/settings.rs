@@ -212,6 +212,41 @@ pub fn set_peer_jitter_policy(
     write_atomic(&settings_path(core_dir), &bytes).map_err(|error| format!("保存设置失败：{error}"))
 }
 
+/// 读取 Windows NSH 的广播暂停持久化状态（`broadcastPaused`，默认 `false` = 连接后自动广播）。
+///
+/// 缺失 / 损坏 / 类型不对一律视为未暂停；旧全局字段不影响读取。
+pub fn read_broadcast_paused(core_dir: &Path) -> bool {
+    std::fs::read(settings_path(core_dir))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|root| {
+            root.get("broadcastPaused")
+                .and_then(serde_json::Value::as_bool)
+        })
+        .unwrap_or(false)
+}
+
+/// 持久化广播暂停状态（`broadcastPaused = true` 表示用户手动暂停，重启后仍保持暂停），
+/// 保留文件里的其他键与 per-peer 抖动策略表。
+pub fn set_broadcast_paused(core_dir: &Path, paused: bool) -> Result<(), String> {
+    std::fs::create_dir_all(core_dir).map_err(|error| format!("创建设置目录失败：{error}"))?;
+    let mut value = std::fs::read(settings_path(core_dir))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    let Some(root) = value.as_object_mut() else {
+        return Err("设置文件不是对象".to_string());
+    };
+    root.insert(
+        "broadcastPaused".to_string(),
+        serde_json::Value::Bool(paused),
+    );
+    let bytes =
+        serde_json::to_vec_pretty(&value).map_err(|error| format!("序列化设置失败：{error}"))?;
+    write_atomic(&settings_path(core_dir), &bytes).map_err(|error| format!("保存设置失败：{error}"))
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -424,6 +459,45 @@ mod tests {
 
         std::fs::write(settings_path(&dir), b"not json").unwrap();
         assert!(read_peer_jitter_policies(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn broadcast_paused_roundtrip_defaults_false_and_preserves_peer_policies() {
+        let dir = temp_dir("broadcast");
+        assert!(!read_broadcast_paused(&dir), "缺失时默认 false（自动广播）");
+        let id = peer(0x88);
+        let record = PeerJitterPolicyRecord {
+            jitter_max_ms: 250,
+            rev: 2,
+            origin: Some(peer(0x99)),
+        };
+        set_peer_jitter_policy(&dir, &id.to_hex(), record).unwrap();
+        set_broadcast_paused(&dir, true).unwrap();
+        assert!(read_broadcast_paused(&dir));
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(settings_path(&dir)).unwrap()).unwrap();
+        assert_eq!(parsed["broadcastPaused"], true);
+        assert_eq!(
+            read_peer_jitter_policies(&dir).get(&id.to_hex()),
+            Some(&record),
+            "写广播暂停状态必须保留 per-peer 抖动策略"
+        );
+
+        set_broadcast_paused(&dir, false).unwrap();
+        assert!(!read_broadcast_paused(&dir));
+        assert_eq!(
+            read_peer_jitter_policies(&dir).get(&id.to_hex()),
+            Some(&record)
+        );
+
+        // 损坏/类型不对的值回落默认 false，不阻断启动。
+        std::fs::write(settings_path(&dir), br#"{"broadcastPaused":"yes"}"#).unwrap();
+        assert!(!read_broadcast_paused(&dir));
+        std::fs::write(settings_path(&dir), b"not json").unwrap();
+        assert!(!read_broadcast_paused(&dir));
+        set_broadcast_paused(&dir, true).unwrap();
+        assert!(read_broadcast_paused(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -72,8 +72,8 @@ Discovery uses UDP 58280; audio connections use UDP 58290 by default. Manual add
 
 | Goal | How |
 |---|---|
-| Send this device audio out | Streaming starts automatically as soon as a device connects |
-| Pause / resume | Use "Pause streaming" / "Resume streaming" in the sidebar; the pause is independent of which devices are online |
+| Send this device audio out | Broadcasting is armed by default: streaming starts automatically as soon as a device connects |
+| Pause / resume broadcast | The page button and tray menu show "Pause broadcast" while armed; pausing is remembered (stays paused after restart and new connections do not auto-resume); choose "Resume broadcast" to continue |
 | Set the other side volume | The volume slider (0-200%); changes ramp over about 200 ms |
 | Connect several devices | The desktop shell currently sends to one device at a time. Pause, then choose "Resume streaming" on another device row |
 | Receive | Nothing to do: playback starts when the other side starts streaming |

@@ -330,7 +330,7 @@ function App() {
       menu: [
         { label: t("tray.show"), onSelect: () => focusMainWindow() },
         {
-          label: broadcasting ? t("tray.pause") : t("tray.start"),
+          label: broadcasting ? t("tray.pause") : t("tray.resume"),
           disabled: !canToggle,
           onSelect: () => {
             Core.setBroadcast(!broadcasting);
@@ -876,7 +876,7 @@ function App() {
             class={`h-8 flex-row px-4 ${buttonPrimary}`}
           >
             <Text class="text-primary-foreground font-semibold" style={type("callout")}>
-              {snapshot().broadcasting ? t("action.pause") : t("action.start")}
+              {snapshot().broadcasting ? t("action.pause") : t("action.resume")}
             </Text>
           </Button>
         </View>
@@ -904,7 +904,7 @@ function App() {
           class={`h-12 w-full flex-row ${buttonPrimary}`}
         >
           <Text class="text-primary-foreground font-semibold" style={type("headline")}>
-            {snapshot().broadcasting ? t("action.pause") : t("action.start")}
+            {snapshot().broadcasting ? t("action.pause") : t("action.resume")}
           </Text>
         </Button>
       </If>

@@ -68,7 +68,7 @@ installed product, while keeping the independent app id/display name
 (`com.gotkicry.audiolink`) and its data are never overwritten:
 
 - **Tray / background / single instance**: `Tray.set` icon, tooltip and menu
-  (`Show main window`, `Start/Pause broadcast`, live status, `Quit`); closing
+  (`Show main window`, `Pause/Resume broadcast`, live status, `Quit`); closing
   the window hides it to the tray while the engine/audio keeps running;
   `singleInstance` + `Application.on("secondInstance")` brings the existing
   window forward and logs the second launch arguments.
@@ -121,7 +121,10 @@ installed product, while keeping the independent app id/display name
   restart, other devices unaffected) and sync over `SET_JITTER_POLICY`
   (`0x23`, LWW `(rev, origin NodeId)`), persisted per peer fingerprint in
   `core/settings.json` under `peerJitterPolicies` with legacy `jitterPriority`
-  / `lowLatency` ignored; see `docs/91-per-peer-jitter-policy.md`.
+  / `lowLatency` ignored; see `docs/91-per-peer-jitter-policy.md`. Broadcast
+  defaults to armed and persists only the manual pause flag
+  (`broadcastPaused`); the main button and tray item show `Pause broadcast`
+  when armed and `Resume broadcast` when paused.
 
 New optional environment variables (evidence/isolated runs):
 
@@ -204,9 +207,12 @@ provenance (official v0.10.0 `nsh-embed-android.zip`, SHA-256 recorded in
   LAN-discovered hosts, capture/playout meters and last errors all come from
   the running engine. Missing readings render as `—` or an honest empty state;
   there is no mock device or metric data.
-- **Real actions:** Start/Pause broadcast arms real `start_send`/`stop_send`
-  for connected peers (the capture pipeline starts only when a stream starts);
-  Connect/Disconnect on peers; Receive screen shows inbound streams played
+- **Real actions:** broadcasting is armed by default (`broadcastPaused` in
+  `core/settings.json` defaults to `false`): a newly streaming peer gets
+  `start_send` automatically without pressing Start; Pause broadcast persists
+  `broadcastPaused=true` and calls `stop_send`, Resume persists `false`
+  (paused state survives service restart and new connections stay paused until
+  the user resumes); Connect/Disconnect on peers; Receive screen shows inbound streams played
   automatically through WASAPI output; Local loopback starts a real second
   engine peer in-process (`WASAPI loopback capture → Opus → QUIC → WASAPI
   render at 2% attenuation`) for single-machine verification.
