@@ -70,7 +70,8 @@ fn idle_mixer_rebuilds_when_stream_frame_length_changes() {
         channels: 2,
     };
     let mut slot = None;
-    let tight = mixer_slot_for_frame(&mut slot, format, 480).unwrap();
+    let tight =
+        mixer_slot_for_frame(&mut slot, format, 480, u64::from(DEFAULT_JITTER_MAX_MS)).unwrap();
     {
         let mut mixer = tight.mixer.lock().unwrap();
         mixer.add_source(1).unwrap();
@@ -79,10 +80,13 @@ fn idle_mixer_rebuilds_when_stream_frame_length_changes() {
         mixer.mix_frame(&mut output);
         assert_eq!(output.len(), 960);
     }
-    assert!(mixer_slot_for_frame(&mut slot, format, 960).is_err());
+    assert!(
+        mixer_slot_for_frame(&mut slot, format, 960, u64::from(DEFAULT_JITTER_MAX_MS)).is_err()
+    );
     tight.mixer.lock().unwrap().remove_source(1);
 
-    let standard = mixer_slot_for_frame(&mut slot, format, 960).unwrap();
+    let standard =
+        mixer_slot_for_frame(&mut slot, format, 960, u64::from(DEFAULT_JITTER_MAX_MS)).unwrap();
     assert!(!Arc::ptr_eq(&tight, &standard));
     {
         let mut mixer = standard.mixer.lock().unwrap();
@@ -94,7 +98,8 @@ fn idle_mixer_rebuilds_when_stream_frame_length_changes() {
         mixer.remove_source(2);
     }
 
-    let tight_again = mixer_slot_for_frame(&mut slot, format, 480).unwrap();
+    let tight_again =
+        mixer_slot_for_frame(&mut slot, format, 480, u64::from(DEFAULT_JITTER_MAX_MS)).unwrap();
     assert!(!Arc::ptr_eq(&standard, &tight_again));
 }
 
@@ -353,8 +358,8 @@ fn ten_ms_profile_sets_frame_flag_on_every_audio_copy() {
 #[test]
 fn frame_flag_mismatch_is_counted_but_never_fatal() {
     let codec = CodecConfig::m1_default();
-    let mut tight = StreamRxState::new(codec, 10).unwrap();
-    let mut standard = StreamRxState::new(codec, 20).unwrap();
+    let mut tight = StreamRxState::new(codec, 10, u64::from(DEFAULT_JITTER_MAX_MS)).unwrap();
+    let mut standard = StreamRxState::new(codec, 20, u64::from(DEFAULT_JITTER_MAX_MS)).unwrap();
 
     // 10 ms 有效帧长：带位 == 自洽；不带位 == 不符。
     assert!(tight.observe_frame_flag(Flags::FRAME_10MS));
@@ -415,12 +420,14 @@ fn negotiated_frame_ms_picks_the_first_opus_pref_or_falls_back() {
 #[test]
 fn retarget_rebuilds_every_frame_ms_derived_value() {
     let codec = CodecConfig::m1_default();
-    let mut state = StreamRxState::new(codec, 20).unwrap();
+    let mut state = StreamRxState::new(codec, 20, u64::from(DEFAULT_JITTER_MAX_MS)).unwrap();
     assert_eq!(state.frame_ms, 20);
     assert_eq!(state.frame_us, 20_000);
     assert_eq!(state.frame_period, Duration::from_millis(20));
 
-    state.retarget(codec, 10).unwrap();
+    state
+        .retarget(codec, 10, u64::from(DEFAULT_JITTER_MAX_MS))
+        .unwrap();
     assert_eq!(state.frame_ms, 10);
     assert_eq!(state.frame_us, 10_000, "自适应抖动的换算基准必须跟着换");
     assert_eq!(state.frame_period, Duration::from_millis(10));
@@ -429,13 +436,17 @@ fn retarget_rebuilds_every_frame_ms_derived_value() {
     let now = Instant::now();
     state.packet_reorder.push(200, vec![1], now);
     state.audio_receiver.expected_seq = Some(201);
-    state.retarget(codec, 10).unwrap();
+    state
+        .retarget(codec, 10, u64::from(DEFAULT_JITTER_MAX_MS))
+        .unwrap();
     assert_eq!(state.frame_ms, 10);
     assert!(state.audio_receiver.expected_seq.is_none());
     assert_eq!(state.packet_reorder.push(0, vec![1], now).ready.len(), 1);
 
     // 10 → 20：反向同样要换全。
-    state.retarget(codec, 20).unwrap();
+    state
+        .retarget(codec, 20, u64::from(DEFAULT_JITTER_MAX_MS))
+        .unwrap();
     assert_eq!(state.frame_ms, 20);
     assert_eq!(state.frame_us, 20_000);
     assert_eq!(state.frame_period, Duration::from_millis(20));
@@ -897,7 +908,8 @@ fn six_frame_burst_fades_instead_of_becoming_hard_silence() {
 fn bounded_reordering_repairs_packet_order_before_opus_decode() {
     let packets = encoded_packets(3);
     let now = Instant::now();
-    let mut reorder = PacketReorderBuffer::new(Duration::from_millis(20));
+    let mut reorder =
+        PacketReorderBuffer::new(Duration::from_millis(20), u64::from(DEFAULT_JITTER_MAX_MS));
     reorder.set_target_frames(3);
     let mut receiver = AudioReceiver::new(CodecConfig::m1_default()).unwrap();
     let mut output = Vec::new();
@@ -932,7 +944,8 @@ fn bounded_reordering_repairs_packet_order_before_opus_decode() {
 fn redundant_copy_recovers_a_missing_primary_without_duplicate_decode() {
     let packets = encoded_packets(4);
     let now = Instant::now();
-    let mut reorder = PacketReorderBuffer::new(Duration::from_millis(20));
+    let mut reorder =
+        PacketReorderBuffer::new(Duration::from_millis(20), u64::from(DEFAULT_JITTER_MAX_MS));
     // 默认低延迟档也必须接住紧随下一主包到达的副本，不能靠事先升到 60 ms 才修复。
     let mut receiver = AudioReceiver::new(CodecConfig::m1_default()).unwrap();
     let mut output = Vec::new();
@@ -1077,6 +1090,7 @@ fn scripted_playout_with_codec_at_depth(
         None,
         stop,
         Arc::new(AtomicUsize::new(initial_depth)),
+        u64::from(DEFAULT_JITTER_MAX_MS),
         Arc::new(Mutex::new(PlayoutSync::default())),
         broadcast::channel(16).0,
         NodeId([0; 32]),
@@ -1312,6 +1326,7 @@ fn android_backlog_feedback_reduces_total_queue_without_output_underruns() {
         None,
         stop.clone(),
         Arc::new(AtomicUsize::new(1)),
+        u64::from(DEFAULT_JITTER_MAX_MS),
         Arc::new(Mutex::new(PlayoutSync::default())),
         broadcast::channel(16).0,
         NodeId([0; 32]),
@@ -1423,7 +1438,8 @@ fn muting_during_wifi_gap_also_mutes_concealed_audio() {
 fn reorder_deadline_falls_back_to_plc_and_rejects_the_late_packet() {
     let packets = encoded_packets(3);
     let now = Instant::now();
-    let mut reorder = PacketReorderBuffer::new(Duration::from_millis(20));
+    let mut reorder =
+        PacketReorderBuffer::new(Duration::from_millis(20), u64::from(DEFAULT_JITTER_MAX_MS));
     reorder.set_target_frames(3);
     let mut receiver = AudioReceiver::new(CodecConfig::m1_default()).unwrap();
     let mut output = Vec::new();
@@ -1459,7 +1475,12 @@ fn reorder_deadline_falls_back_to_plc_and_rejects_the_late_packet() {
 #[tokio::test]
 async fn reorder_timer_releases_plc_before_an_empty_local_playout_tick() {
     let packets = encoded_packets(3);
-    let mut state = StreamRxState::new(CodecConfig::m1_default(), 20).unwrap();
+    let mut state = StreamRxState::new(
+        CodecConfig::m1_default(),
+        20,
+        u64::from(DEFAULT_JITTER_MAX_MS),
+    )
+    .unwrap();
     let (playback, _frames, _marks) = stub_playout_handle(8);
     let mut output = Vec::new();
     state.packet_reorder.set_target_frames(3);
@@ -1497,7 +1518,12 @@ async fn reorder_timer_releases_plc_before_an_empty_local_playout_tick() {
 
 #[test]
 fn reorder_deadline_preserves_repair_when_playout_has_time() {
-    let mut state = StreamRxState::new(CodecConfig::m1_default(), 20).unwrap();
+    let mut state = StreamRxState::new(
+        CodecConfig::m1_default(),
+        20,
+        u64::from(DEFAULT_JITTER_MAX_MS),
+    )
+    .unwrap();
     let (playback, frames, _marks) = stub_playout_handle(8);
     let start = Instant::now();
     // 显式一个介于「1 帧余量 21 ms」与「2 帧余量 41 ms」之间的有界 grace，验证重排死线
@@ -1592,7 +1618,8 @@ fn nack_wait_budget_for_test(
 fn retransmit_within_budget_avoids_plc() {
     let packets = encoded_packets(3);
     let now = Instant::now();
-    let mut reorder = PacketReorderBuffer::new(Duration::from_millis(20));
+    let mut reorder =
+        PacketReorderBuffer::new(Duration::from_millis(20), u64::from(DEFAULT_JITTER_MAX_MS));
     reorder.set_target_frames(2);
     let grace = retransmit_wait_budget(5_000, 80_000);
     assert_eq!(grace, Duration::from_millis(15));

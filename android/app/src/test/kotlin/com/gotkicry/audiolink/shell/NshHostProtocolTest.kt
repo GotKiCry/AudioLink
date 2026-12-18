@@ -83,7 +83,7 @@ class NshHostProtocolTest {
             hosts = listOf(LanHost("HOST0001", "书房电脑", "192.168.3.10:58290", true)),
             scanning = false,
         ),
-        settings = NshHostProtocol.SettingsSnapshot(lowLatencyEnabled = true),
+        settings = NshHostProtocol.SettingsSnapshot(jitterPriority = "stability"),
         update = NshHostProtocol.UpdateSnapshot(
             state = "available",
             currentVersion = "1.0.2-alpha.2",
@@ -135,10 +135,15 @@ class NshHostProtocolTest {
         )
         assertEquals(1500, (gain as NshHostProtocol.CommandParse.Valid).args["gainPermille"])
 
-        val lowLatency = NshHostProtocol.parseCommand(
-            mapOf("api" to 1, "cmd" to "settings.setLowLatency", "enabled" to true),
-        )
-        assertEquals(true, (lowLatency as NshHostProtocol.CommandParse.Valid).args["enabled"])
+        for (priority in listOf("latency", "stability")) {
+            val parsed = NshHostProtocol.parseCommand(
+                mapOf("api" to 1, "cmd" to "settings.setJitterPriority", "priority" to priority),
+            )
+            assertEquals(
+                priority,
+                (parsed as NshHostProtocol.CommandParse.Valid).args["priority"],
+            )
+        }
     }
 
     @Test
@@ -178,7 +183,16 @@ class NshHostProtocolTest {
         )
         assertEquals(
             "E_INVALID_ARGS",
-            invalid(mapOf("api" to 1, "cmd" to "settings.setLowLatency", "enabled" to "yes")).code,
+            invalid(mapOf("api" to 1, "cmd" to "settings.setJitterPriority", "priority" to "stable")).code,
+        )
+        assertEquals(
+            "E_INVALID_ARGS",
+            invalid(mapOf("api" to 1, "cmd" to "settings.setJitterPriority")).code,
+        )
+        // 低延迟开关命令已移除，旧命令按未知命令拒绝。
+        assertEquals(
+            "E_UNKNOWN_CMD",
+            invalid(mapOf("api" to 1, "cmd" to "settings.setLowLatency", "enabled" to true)).code,
         )
     }
 
@@ -271,7 +285,10 @@ class NshHostProtocolTest {
 
         @Suppress("UNCHECKED_CAST")
         val settings = state["settings"] as Map<String, Any>
-        assertEquals(true, settings["lowLatencyEnabled"])
+        assertEquals("stability", settings["jitterPriority"])
+        assertFalse(settings.containsKey("lowLatencyEnabled"))
+        // AudioTrack 性能模式仍是只读状态字段（不是开关）。
+        assertEquals(true, service["lowLatency"])
     }
 
     @Test

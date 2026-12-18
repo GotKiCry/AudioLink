@@ -154,7 +154,7 @@ async fn check_restarts() {
         listen_port: port,
         // 这条用例不关心平台能力位；显式 0 = 与加这个字段之前逐位一致。
         capabilities: 0,
-        low_latency: false,
+        jitter_max_ms: audiolink_engine::DEFAULT_JITTER_MAX_MS,
     };
     let bind_addr = SocketAddr::from(([0, 0, 0, 0], port));
     let addr = SocketAddr::from(([127, 0, 0, 1], port));

@@ -112,14 +112,15 @@ installed product, while keeping the independent app id/display name
   `.nsh\out\AudioLink-setup.exe` in addition to the unpacked directory,
   `.zip`, `.iss` and update archive. The NSH installer is unsigned (no code
   signing certificate on the build machine).
-- **Settings screen** (`设置`): tray behaviour, launch at login, low latency
-  (hot-applied: switching persists `core/settings.json`, logs
-  `low latency set to <bool> (requesting engine hot-apply)` and restarts a
-  running engine with the new codec while leaving the UI/app running; current
-  connections/streams are briefly interrupted and the loopback test peer is
-  stopped, not auto-restarted), language (`Follow system` / `简体中文` / `English`),
-  NSH data directories/identity, log actions, software update. See
-  `docs/85-low-latency-hot-apply.md`.
+- **Settings screen** (`设置`): tray behaviour, launch at login, jitter buffer
+  priority (`latency` default = 120 ms cap, `stability` = 250 ms cap;
+  hot-applied: switching persists `jitterPriority` in `core/settings.json`,
+  logs the new cap and restarts a running engine while leaving the UI/app
+  running; current connections/streams are briefly interrupted and the loopback
+  test peer is stopped, not auto-restarted; legacy `lowLatency` is ignored),
+  language (`Follow system` / `简体中文` / `English`), NSH data
+  directories/identity, log actions, software update. The always-on low-latency
+  profile uses 10 ms Opus frames; see `docs/90-jitter-priority.md`.
 
 New optional environment variables (evidence/isolated runs):
 
@@ -150,17 +151,20 @@ AudioTrack, MediaProjection capture and update logic through the versioned
 host channel (`nsh/src/host.ts` ↔ `android/app/src/main/kotlin/com/gotkicry/audiolink/shell/NshHostProtocol.kt`):
 
 - `audiolink.v1.state` — full snapshot: service/playback counters, engine
-  identity, peers/telemetry, capture, sender, real LAN discovery, low-latency
-  preference, update state and host notice.
+  identity, peers/telemetry, capture, sender, real LAN discovery, jitter
+  priority (`settings.jitterPriority`: `latency` / `stability`; legacy
+  `lowLatencyEnabled` removed), update state and host notice. `service.lowLatency`
+  remains as a read-only AudioTrack performance-mode status.
 - `audiolink.v1.command` — `service.start/stop`, `sender.connect/startSend/stopSend`,
   `capture.select` (off/microphone/systemLoopback), peer disconnect/mute/gain,
-  `settings.setLowLatency` (persists `LowLatencyPreference` and, when the
-  engine is active, restarts the engine on the service main thread so the new
-  Opus frame length applies immediately without stopping the foreground
-  service/activity), `update.check/download/install`, `discovery.refresh`.
-  The former `shell.useLegacy` command was removed on 2026-12-17 together with
-  the legacy Compose UI; `host.shell: "nsh"` stays as a read-only v1 state
-  field for wire compatibility.
+  `settings.setJitterPriority` with `priority: "latency" | "stability"`
+  (persists `JitterPriorityPreference`, and when the engine is active restarts
+  it on the service main thread so the new receive jitter cap 120/250 ms
+  applies immediately without stopping the foreground service/activity;
+  legacy `settings.setLowLatency` is rejected as unknown), `update.check/download/install`,
+  `discovery.refresh`. The former `shell.useLegacy` command was removed on
+  2026-12-17 together with the legacy Compose UI; `host.shell: "nsh"` stays as
+  a read-only v1 state field for wire compatibility.
 - Envelopes always carry `api: 1`; errors/timeouts/version mismatch surface as
   explicit UI error states (`nsh/src/host.ts`, `AndroidApp.tsx`).
 - `nsh.json` grants only `host: ["audiolink.*"]` (plus `windows: true` so the

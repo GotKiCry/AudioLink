@@ -106,6 +106,7 @@ captures what that device is currently playing.
 |---|---|
 | **Stream automatically when a device connects** | On by default; turn off to start manually. Manual pause is independent of this preference |
 | **Interface language** | 中文 / English, applied immediately and remembered across restarts |
+| **Jitter buffer priority** | Latency first (default, 120 ms jitter cap) or Stability first (250 ms cap, steadier on weak Wi-Fi at the cost of higher latency). Switching restarts the audio engine immediately; current connections and streams are briefly interrupted and need to reconnect |
 | **Start on sign-in** | Launch with Windows |
 | **Reconnect to the last device on launch** | Only remembers addresses that **connected successfully**; failures stay silent and show a short status hint |
 

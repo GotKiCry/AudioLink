@@ -83,7 +83,7 @@ async fn run_case(dir: &Path, name: &str, declared: u32) -> (u32, u32) {
         data_dir: dir.join("phone").to_string_lossy().into(),
         listen_port: port,
         capabilities: declared,
-        low_latency: false,
+        jitter_max_ms: audiolink_engine::DEFAULT_JITTER_MAX_MS,
     };
     let local = engine_start(config, None, None).await.unwrap();
     let addr = SocketAddr::from(([127, 0, 0, 1], port));

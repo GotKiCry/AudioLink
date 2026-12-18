@@ -122,19 +122,31 @@ impl Core {
         settings::settings_snapshot()
     }
 
-    /// Persists the low-latency preference and asks a running service to
-    /// hot-apply it (engine restart when needed); never blocks the UI thread.
-    pub fn set_low_latency(enabled: bool) -> SettingsSnapshot {
+    /// Persists the jitter priority (`latency` / `stability`) and asks a running
+    /// service to hot-apply it (engine restart when needed); never blocks the UI thread.
+    pub fn set_jitter_priority(priority: String) -> SettingsSnapshot {
         let core_dir = paths::core_data_dir();
-        match settings::set_low_latency(&core_dir, enabled) {
-            Ok(()) => {
-                rollog::info(
-                    "settings",
-                    &format!("low latency set to {enabled} (requesting engine hot-apply)"),
-                );
-                service::request_low_latency(enabled);
-            }
-            Err(error) => rollog::error("settings", &format!("set low latency failed: {error}")),
+        match settings::JitterPriority::parse(&priority) {
+            Some(parsed) => match settings::set_jitter_priority(&core_dir, parsed) {
+                Ok(()) => {
+                    rollog::info(
+                        "settings",
+                        &format!(
+                            "jitter priority set to {} (max {} ms, requesting engine hot-apply)",
+                            parsed.as_str(),
+                            parsed.jitter_max_ms()
+                        ),
+                    );
+                    service::request_jitter_priority(parsed);
+                }
+                Err(error) => {
+                    rollog::error("settings", &format!("set jitter priority failed: {error}"));
+                }
+            },
+            None => rollog::error(
+                "settings",
+                &format!("rejected unknown jitter priority {priority:?}"),
+            ),
         }
         settings::settings_snapshot()
     }

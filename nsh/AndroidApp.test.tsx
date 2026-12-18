@@ -69,7 +69,7 @@ function makeState(overrides: Partial<HostSnapshot> = {}): HostSnapshot {
     },
     telemetry: { available: false },
     discovery: { hosts: [], failed: false, scanning: false },
-    settings: { lowLatencyEnabled: false },
+    settings: { jitterPriority: "latency" },
     update: {
       state: "idle",
       currentVersion: "1.0.2-alpha.2",
@@ -423,9 +423,9 @@ test("api mismatch reports a version error", async () => {
   await app.waitFor("text:宿主通道协议版本不匹配");
 });
 
-test("settings tab toggles low latency and checks updates without any legacy shell switch", async () => {
+test("settings tab switches jitter priority and checks updates without any legacy low-latency switch", async () => {
   let state = makeState();
-  const commands: string[] = [];
+  const commands: { cmd: string; args: Record<string, unknown> }[] = [];
   const app = await open("./AndroidApp.tsx", {
     platform: "android",
     width: VIEWPORT_WIDTH,
@@ -436,11 +436,13 @@ test("settings tab toggles low latency and checks updates without any legacy she
         "audiolink.v1.state": () => ({ ok: true, api: 1, state }),
         "audiolink.v1.command": (data: unknown) => {
           const map = data as Record<string, unknown>;
-          commands.push(String(map.cmd));
-          if (map.cmd === "settings.setLowLatency") {
+          commands.push({ cmd: String(map.cmd), args: map });
+          if (map.cmd === "settings.setJitterPriority") {
             state = makeState({
               ...state,
-              settings: { lowLatencyEnabled: map.enabled === true },
+              settings: {
+                jitterPriority: map.priority === "stability" ? "stability" : "latency",
+              },
             });
           } else if (map.cmd === "update.check") {
             state = makeState({
@@ -456,21 +458,37 @@ test("settings tab toggles low latency and checks updates without any legacy she
 
   await app.waitFor("text:设置");
   await app.press("id:tab-settings");
-  await app.waitFor("text:切换后自动重启音频引擎立即生效，当前发送/接收会短暂中断。");
-  expect(app.texts()).toContain("低延迟模式");
+  await app.waitFor("text:抖动缓冲策略");
+  expect(app.texts()).toContain("延迟优先（120 ms）");
+  expect(app.texts()).toContain("稳定优先（250 ms）");
+  expect(app.texts().some((text) => text.includes("120 ms") && text.includes("250 ms"))).toBe(true);
+  expect(app.texts()).not.toContain("低延迟模式");
+  expect(app.layout("id:jitter-priority-latency")).not.toBeNull();
+  expect(app.layout("id:jitter-priority-stability")).not.toBeNull();
   expect(app.texts()).toContain("1.0.2-alpha.2 · debug");
   expect(app.texts()).not.toContain("界面外壳");
   expect(app.texts()).not.toContain("切换到经典界面");
   expect(app.texts()).not.toContain("当前为嵌入 Android 宿主的 NSH 界面。切换到经典 Compose 界面可访问诊断与完整设置，切换时应用会重建；前台服务与音频不受影响。");
 
-  await app.press("text:已关闭");
-  await app.waitFor("text:已开启");
-  expect(commands).toContain("settings.setLowLatency");
+  await app.press("id:jitter-priority-stability");
+  await app.wait(50);
+  expect(
+    commands.find((c) => c.cmd === "settings.setJitterPriority")?.args.priority,
+  ).toBe("stability");
+  expect(commands.map((c) => c.cmd)).not.toContain("settings.setLowLatency");
+
+  await app.press("id:jitter-priority-latency");
+  await app.wait(50);
+  expect(
+    commands
+      .filter((c) => c.cmd === "settings.setJitterPriority")
+      .map((c) => c.args.priority),
+  ).toEqual(["stability", "latency"]);
 
   await app.press("text:检查更新");
   await app.waitFor("text:已是最新版本（1.0.2-alpha.2）");
-  expect(commands).toContain("update.check");
-  expect(commands).not.toContain("shell.useLegacy");
+  expect(commands.map((c) => c.cmd)).toContain("update.check");
+  expect(commands.map((c) => c.cmd)).not.toContain("shell.useLegacy");
 
   // The settings tab keeps the tab bar visible for direct navigation.
   const tabBar = app.layout("id:tab-bar");

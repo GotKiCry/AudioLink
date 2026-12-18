@@ -1,4 +1,5 @@
-//! 接收抖动控制：正常网络 20--60 ms，持续弱网最多 120 ms，与有界包重排。
+//! 接收抖动控制：正常网络 20--60 ms，持续弱网最多到配置上限
+//! （延迟优先 120 ms / 稳定优先 250 ms），与有界包重排。
 //!
 //! 所有保护垫都是**毫秒制**常量，运行时按帧长用 [`frames_for_ms`] 换算成帧数
 //! （向上取整、至少一帧）：20 ms 帧下 20/40/120/60/60 ms → 1/2/6/3/3 帧，
@@ -49,7 +50,13 @@ pub(super) const INITIAL_TARGET_MS: u64 = 20;
 ///
 /// 由 M2 的抗抖动口径决定 —— 不要拿起步延迟的需求去改它（那正是第 114 轮拆分的理由）。
 pub(super) const DEFAULT_TARGET_MS: u64 = 40;
-pub(super) const MAX_TARGET_MS: u64 = 120;
+/// 默认抖动上限（延迟优先）：120 ms。所有函数显式接收 `max_target_ms`，
+/// 该常量只用于默认测试与注释口径，不再是运行时硬编码上限。
+#[cfg(test)]
+pub(super) const DEFAULT_MAX_TARGET_MS: u64 = super::DEFAULT_JITTER_MAX_MS as u64;
+/// 稳定优先档的抖动上限：250 ms（覆盖实测 218 ms 到达停顿峰值并留余量）。
+#[cfg(test)]
+pub(super) const STABLE_MAX_TARGET_MS: u64 = super::STABLE_JITTER_MAX_MS as u64;
 const FULL_REORDER_MS: u64 = 60;
 const STABLE_WINDOWS_TO_SHRINK: u32 = 5;
 /// 单次缺口 / 补水恢复的 Hold 总预算（毫秒）。
@@ -79,11 +86,12 @@ const SETTLE_EXCESS_WINDOW: Duration = Duration::from_millis(500);
 
 /// 待播队列容量（帧数）：**墙钟口径**（上限目标 + 重排容量 + 批量到达余量）按帧长换算，下限 16 帧。
 ///
-/// 10 ms 档 = 300 ms → 30 帧（旧固定值 16 只有 160 ms，深度顶到 120 ms 上限后余量仅 4 帧，
-/// 一个 ~100 ms 的 Wi-Fi 批次即溢出）；20 ms 档 = 15 → 夹到下限 16，维持历史行为不变。
-pub(super) fn playback_queue_frames(frame_ms: u32) -> usize {
-    const QUEUE_CAPACITY_MS: u64 = MAX_TARGET_MS + REORDER_CAPACITY_MS + QUEUE_BATCH_HEADROOM_MS;
-    frames_for_ms(QUEUE_CAPACITY_MS, frame_ms).max(16)
+/// 延迟优先（120 ms）10 ms 档 = 300 ms → 30 帧（旧固定值 16 只有 160 ms，深度顶到上限后
+/// 余量仅 4 帧，一个 ~100 ms 的 Wi-Fi 批次即溢出）；20 ms 档 = 15 → 夹到下限 16。
+/// 稳定优先（250 ms）自动放大为 430 ms：10 ms 档 43 帧、20 ms 档 22 帧。
+pub(super) fn playback_queue_frames(frame_ms: u32, max_target_ms: u64) -> usize {
+    let queue_capacity_ms = max_target_ms + REORDER_CAPACITY_MS + QUEUE_BATCH_HEADROOM_MS;
+    frames_for_ms(queue_capacity_ms, frame_ms).max(16)
 }
 
 /// 掩盖占位帧的投递上限（帧数）：当前目标深度 + 重排容量。
@@ -104,13 +112,18 @@ pub(super) fn frames_for_ms(ms: u64, frame_ms: u32) -> usize {
 }
 
 /// 换档时按墙钟水位重换算帧数深度：旧帧长下的毫秒余量在新帧长下向上取整，并夹到新边界。
-pub(super) fn rescale_depth_frames(frames: usize, from_frame_ms: u32, to_frame_ms: u32) -> usize {
+pub(super) fn rescale_depth_frames(
+    frames: usize,
+    from_frame_ms: u32,
+    to_frame_ms: u32,
+    max_target_ms: u64,
+) -> usize {
     let depth_ms = u64::try_from(frames)
         .unwrap_or(u64::MAX)
         .saturating_mul(u64::from(from_frame_ms.max(1)));
     frames_for_ms(depth_ms, to_frame_ms).clamp(
         frames_for_ms(MIN_TARGET_MS, to_frame_ms),
-        frames_for_ms(MAX_TARGET_MS, to_frame_ms),
+        frames_for_ms(max_target_ms, to_frame_ms),
     )
 }
 
@@ -119,18 +132,23 @@ pub(super) fn rescale_depth_frames(frames: usize, from_frame_ms: u32, to_frame_m
 /// - `jitter <= frame/4`：起步档（20 ms）；
 /// - `jitter <= frame`：中等抖动档（40 ms）；
 /// - `jitter > frame`：至少覆盖「迟到量向上取整到帧 + 一帧余量」，且不低于中等抖动档，
-///   封顶 120 ms。
+///   封顶 `max_target_ms`（默认 120 ms，稳定优先 250 ms）。
 ///
 /// 旧实现直接用 `ceil(jitter / frame) + 1`：10 ms 帧下 `jitter = 10 ms` 走 `<= frame`
 /// 分支得到 4 帧（40 ms），而 `11 ms` 只得到 3 帧（30 ms）—— 抖动更大目标反而更小。
 /// 这里把「40 ms 中档下限」纳入 `> frame` 分支，并对两档帧长都保持单调不降。
 /// 对 20 ms 帧，`ceil((jitter + frame) / frame)` 与原 `ceil(jitter / frame) + 1`
 /// 恒等（`ceil(x + 1) = ceil(x) + 1`），因此标准档既有映射完全不变。
-pub(super) fn map_jitter_frames(jitter_us: u32, frame_us: u32, frame_ms: u32) -> usize {
+pub(super) fn map_jitter_frames(
+    jitter_us: u32,
+    frame_us: u32,
+    frame_ms: u32,
+    max_target_ms: u64,
+) -> usize {
     let frame_us = u64::from(frame_us.max(1));
     let min_frames = frames_for_ms(MIN_TARGET_MS, frame_ms);
     let default_frames = frames_for_ms(DEFAULT_TARGET_MS, frame_ms);
-    let max_frames = frames_for_ms(MAX_TARGET_MS, frame_ms);
+    let max_frames = frames_for_ms(max_target_ms, frame_ms);
     let jitter_us = u64::from(jitter_us);
     if jitter_us <= frame_us / 4 {
         min_frames
@@ -148,16 +166,17 @@ pub(super) fn map_jitter_frames(jitter_us: u32, frame_us: u32, frame_ms: u32) ->
 /// 播放侧按「实测缺口」快速抬升：缺口持续了 `missing_frames` 拍，说明原有目标
 /// （`base_target`）之外还多缺了这么多帧；下一次同规模停顿至少需要 `base_target + 缺拍`。
 ///
-/// 先夹到该帧长的 `[20 ms, 120 ms]` 界内；调用方用原子 `max` 合并，1 Hz / 到达侧
+/// 先夹到该帧长的 `[20 ms, max_target_ms]` 界内；调用方用原子 `max` 合并，1 Hz / 到达侧
 /// 已经给的更高目标不会被这次计算压低。
 pub(super) fn rise_target_for_measured_gap(
     base_target: usize,
     missing_frames: usize,
     frame_ms: u32,
+    max_target_ms: u64,
 ) -> usize {
     base_target.saturating_add(missing_frames).clamp(
         frames_for_ms(MIN_TARGET_MS, frame_ms),
-        frames_for_ms(MAX_TARGET_MS, frame_ms),
+        frames_for_ms(max_target_ms, frame_ms),
     )
 }
 
@@ -208,15 +227,17 @@ pub(super) struct AdaptiveJitterDepth {
     target_frames: usize,
     stable_windows: u32,
     frame_ms: u32,
+    max_target_ms: u64,
 }
 
 impl AdaptiveJitterDepth {
-    pub(super) fn new(frame_ms: u32) -> Self {
+    pub(super) fn new(frame_ms: u32, max_target_ms: u64) -> Self {
         Self {
             // 起步 = 最小档：出声延迟从这里开始（第 114 轮：与中等抖动档拆开）。
             target_frames: frames_for_ms(INITIAL_TARGET_MS, frame_ms),
             stable_windows: 0,
             frame_ms: frame_ms.max(1),
+            max_target_ms,
         }
     }
 
@@ -232,7 +253,7 @@ impl AdaptiveJitterDepth {
     }
 
     /// 带稀疏突发峰值观测：峰值映射出的余量高于当前目标时立即升档（有上限），
-    /// 不改变 P95 的 20/40/60…120 ms 映射与 5 窗口降档滞回。
+    /// 不改变 P95 的 20/40/60…上限映射与 5 窗口降档滞回。
     pub(super) fn observe_with_peak(
         &mut self,
         jitter_p95_us: Option<u32>,
@@ -241,9 +262,10 @@ impl AdaptiveJitterDepth {
         frame_us: u32,
     ) -> usize {
         let frame_ms = self.frame_ms;
-        let map_jitter = |jitter: u32| map_jitter_frames(jitter, frame_us, frame_ms);
+        let map_jitter =
+            |jitter: u32| map_jitter_frames(jitter, frame_us, frame_ms, self.max_target_ms);
         let measured = jitter_p95_us.map(map_jitter);
-        let max_frames = frames_for_ms(MAX_TARGET_MS, frame_ms);
+        let max_frames = frames_for_ms(self.max_target_ms, frame_ms);
 
         let mut wanted = measured.unwrap_or(self.target_frames);
         if let Some(peak) = burst_peak_us {
@@ -277,7 +299,7 @@ impl AdaptiveJitterDepth {
     /// 用于消除 1 Hz 聚合窗口的滞后：稀疏 80–120 ms 停顿在下一次 1 Hz tick 之前
     /// 就能把目标抬高，后续包不必先欠载。
     pub(super) fn observe_relative_lateness(&mut self, late_us: u32, frame_us: u32) -> usize {
-        let wanted = map_jitter_frames(late_us, frame_us, self.frame_ms);
+        let wanted = map_jitter_frames(late_us, frame_us, self.frame_ms, self.max_target_ms);
         self.raise_to(wanted);
         self.target_frames
     }
@@ -286,7 +308,7 @@ impl AdaptiveJitterDepth {
     pub(super) fn raise_to(&mut self, target_frames: usize) {
         let target_frames = target_frames.clamp(
             frames_for_ms(MIN_TARGET_MS, self.frame_ms),
-            frames_for_ms(MAX_TARGET_MS, self.frame_ms),
+            frames_for_ms(self.max_target_ms, self.frame_ms),
         );
         if target_frames > self.target_frames {
             self.target_frames = target_frames;
@@ -300,7 +322,12 @@ impl AdaptiveJitterDepth {
         if frame_ms == self.frame_ms {
             return;
         }
-        self.target_frames = rescale_depth_frames(self.target_frames, self.frame_ms, frame_ms);
+        self.target_frames = rescale_depth_frames(
+            self.target_frames,
+            self.frame_ms,
+            frame_ms,
+            self.max_target_ms,
+        );
         self.frame_ms = frame_ms;
         self.stable_windows = 0;
     }
@@ -314,12 +341,13 @@ pub(super) fn publish_target(
     observed: usize,
     desired: usize,
     frame_ms: u32,
+    max_target_ms: u64,
 ) -> usize {
     match shared.compare_exchange(observed, desired, Ordering::Relaxed, Ordering::Relaxed) {
         Ok(_) => desired,
         Err(current) => current.clamp(
             frames_for_ms(MIN_TARGET_MS, frame_ms),
-            frames_for_ms(MAX_TARGET_MS, frame_ms),
+            frames_for_ms(max_target_ms, frame_ms),
         ),
     }
 }
@@ -356,15 +384,16 @@ pub(super) struct PlayoutDepthState {
     /// 直到水位真正回到目标或发生降档。
     recovering: bool,
     frame_ms: u32,
+    max_target_ms: u64,
     /// 稳态水位结算：水位首次越过「目标 + 摆幅」的时刻；回落或结算后清零。
     settle_since: Option<Instant>,
 }
 
 impl PlayoutDepthState {
-    pub(super) fn new(initial_frames: usize, frame_ms: u32) -> Self {
+    pub(super) fn new(initial_frames: usize, frame_ms: u32, max_target_ms: u64) -> Self {
         let initial_frames = initial_frames.clamp(
             frames_for_ms(MIN_TARGET_MS, frame_ms),
-            frames_for_ms(MAX_TARGET_MS, frame_ms),
+            frames_for_ms(max_target_ms, frame_ms),
         );
         Self {
             active_frames: initial_frames,
@@ -372,6 +401,7 @@ impl PlayoutDepthState {
             holds_remaining: 0,
             recovering: false,
             frame_ms: frame_ms.max(1),
+            max_target_ms,
             settle_since: None,
         }
     }
@@ -417,7 +447,7 @@ impl PlayoutDepthState {
     ) -> PlayoutDepthAction {
         let requested_frames = requested_frames.clamp(
             frames_for_ms(MIN_TARGET_MS, self.frame_ms),
-            frames_for_ms(MAX_TARGET_MS, self.frame_ms),
+            frames_for_ms(self.max_target_ms, self.frame_ms),
         );
         if requested_frames < self.active_frames {
             let drop_frames = self
@@ -528,6 +558,8 @@ pub(super) struct PacketReorderBuffer {
     full_reorder_frames: usize,
     /// 待排未来包的容量上限（60 ms 等值帧数）。
     reorder_capacity: usize,
+    /// 抖动深度上限（ms），用于 `set_target_frames` 的边界夹取。
+    max_target_ms: u64,
     /// 发现洞时给重传留的有界窗口（`Duration::ZERO` = 不等）。
     retransmit_grace: Duration,
     /// 当前这个洞是什么时候发现的；没有洞时为 `None`。
@@ -535,7 +567,7 @@ pub(super) struct PacketReorderBuffer {
 }
 
 impl PacketReorderBuffer {
-    pub(super) fn new(frame_period: Duration) -> Self {
+    pub(super) fn new(frame_period: Duration, max_target_ms: u64) -> Self {
         let frame_ms = u32::try_from(frame_period.as_millis()).unwrap_or(20).max(1);
         let reorder_capacity = frames_for_ms(REORDER_CAPACITY_MS, frame_ms);
         Self {
@@ -548,6 +580,7 @@ impl PacketReorderBuffer {
             target_frames: frames_for_ms(INITIAL_TARGET_MS, frame_ms),
             full_reorder_frames: frames_for_ms(FULL_REORDER_MS, frame_ms),
             reorder_capacity,
+            max_target_ms,
             retransmit_grace: Duration::ZERO,
             gap_since: None,
         }
@@ -561,7 +594,7 @@ impl PacketReorderBuffer {
     pub(super) fn set_target_frames(&mut self, target_frames: usize) {
         self.target_frames = target_frames.clamp(
             frames_for_ms(MIN_TARGET_MS, self.frame_ms),
-            frames_for_ms(MAX_TARGET_MS, self.frame_ms),
+            frames_for_ms(self.max_target_ms, self.frame_ms),
         );
     }
 
@@ -757,14 +790,18 @@ mod tests {
     /// 下限 16 帧。只有 10 ms 档相对旧固定值（16 帧）变大；其余帧长维持历史行为。
     #[test]
     fn playback_queue_capacity_is_wall_clock_aware_with_a_floor() {
-        assert_eq!(playback_queue_frames(10), 30, "10 ms 档：300 ms → 30 帧");
         assert_eq!(
-            playback_queue_frames(20),
+            playback_queue_frames(10, DEFAULT_MAX_TARGET_MS),
+            30,
+            "10 ms 档：300 ms → 30 帧"
+        );
+        assert_eq!(
+            playback_queue_frames(20, DEFAULT_MAX_TARGET_MS),
             16,
             "20 ms 档：300 ms → 15 帧，夹到下限 16"
         );
-        assert_eq!(playback_queue_frames(40), 16);
-        assert_eq!(playback_queue_frames(60), 16);
+        assert_eq!(playback_queue_frames(40, DEFAULT_MAX_TARGET_MS), 16);
+        assert_eq!(playback_queue_frames(60, DEFAULT_MAX_TARGET_MS), 16);
     }
 
     #[test]
@@ -777,10 +814,63 @@ mod tests {
         assert_eq!(conceal_ceiling_frames(6, 20), 9);
     }
 
+    /// 稳定优先档（250 ms 上限）下队列容量随上限公式自动放大：
+    /// 250 + 重排 60 + 批次余量 120 = 430 ms → 10 ms 档 43 帧 / 20 ms 档 22 帧。
+    /// 218 ms 停顿后成批回包（10 ms 档约 22 帧）落在「最大目标 25 帧被消费后余量 + 22」
+    /// 与 43 帧容量之间，掩盖让位线（25 + 6 = 31 帧）也仍低于容量，不会把真实帧顶成满队列拒收。
+    #[test]
+    fn stable_priority_queue_capacity_scales_with_max_target() {
+        assert_eq!(playback_queue_frames(10, STABLE_MAX_TARGET_MS), 43);
+        assert_eq!(playback_queue_frames(20, STABLE_MAX_TARGET_MS), 22);
+        assert_eq!(conceal_ceiling_frames(25, 10), 31);
+        assert_eq!(conceal_ceiling_frames(13, 20), 16);
+        assert!(playback_queue_frames(10, STABLE_MAX_TARGET_MS) > 25 + 6);
+        assert!(playback_queue_frames(20, STABLE_MAX_TARGET_MS) > 13 + 3);
+    }
+
+    #[test]
+    fn stable_priority_max_target_covers_measured_218ms_peak() {
+        // 10 ms 帧：218 ms 正向迟到映射为 ceil((218 + 10) / 10) = 23 帧（230 ms），
+        // 延迟优先（120 ms）会夹到 12 帧；稳定优先允许到 25 帧（250 ms）。
+        assert_eq!(
+            map_jitter_frames(218_000, 10_000, 10, DEFAULT_MAX_TARGET_MS),
+            12
+        );
+        assert_eq!(
+            map_jitter_frames(218_000, 10_000, 10, STABLE_MAX_TARGET_MS),
+            23
+        );
+        let mut depth = AdaptiveJitterDepth::new(10, STABLE_MAX_TARGET_MS);
+        assert_eq!(
+            depth.observe_with_peak(Some(2_000), Some(218_000), 0, 10_000),
+            23
+        );
+        depth.raise_to(usize::MAX);
+        assert_eq!(depth.target_frames, 25, "10 ms 档 250 ms = 25 帧");
+        let mut twenty = AdaptiveJitterDepth::new(20, STABLE_MAX_TARGET_MS);
+        twenty.raise_to(usize::MAX);
+        assert_eq!(twenty.target_frames, 13, "20 ms 档 250 ms 向上取整 = 13 帧");
+        assert_eq!(
+            rise_target_for_measured_gap(2, 100, 10, STABLE_MAX_TARGET_MS),
+            25
+        );
+        // Hold 预算封顶 20 ms 不随抖动上限放宽：10 ms 档仍最多 2 帧。
+        let now = Instant::now();
+        let mut state = PlayoutDepthState::new(2, 10, STABLE_MAX_TARGET_MS);
+        assert_eq!(state.action(25, 0, now), PlayoutDepthAction::Hold);
+        assert_eq!(state.action(25, 0, now), PlayoutDepthAction::Hold);
+        assert_eq!(state.action(25, 0, now), PlayoutDepthAction::Play);
+        assert_eq!(state.active_frames(), 25);
+        // 重排 target 也按同一 250 ms 上限夹取。
+        let mut reorder = PacketReorderBuffer::new(Duration::from_millis(10), STABLE_MAX_TARGET_MS);
+        reorder.set_target_frames(usize::MAX);
+        assert_eq!(reorder.target_frames, 25);
+    }
+
     #[test]
     fn in_order_packets_pass_without_waiting() {
         let now = Instant::now();
-        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20));
+        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20), DEFAULT_MAX_TARGET_MS);
         assert_eq!(seqs(&push(&mut buffer, 7, now)), [7]);
         assert_eq!(seqs(&push(&mut buffer, 8, now)), [8]);
         assert!(buffer.next_deadline().is_none());
@@ -789,7 +879,7 @@ mod tests {
     #[test]
     fn sixty_ms_target_repairs_one_packet_reordering() {
         let now = Instant::now();
-        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20));
+        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20), DEFAULT_MAX_TARGET_MS);
         buffer.set_target_frames(3);
         assert_eq!(seqs(&push(&mut buffer, 0, now)), [0]);
         assert!(
@@ -805,7 +895,7 @@ mod tests {
     #[test]
     fn deadline_releases_future_packet_and_late_packet_is_dropped() {
         let now = Instant::now();
-        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20));
+        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20), DEFAULT_MAX_TARGET_MS);
         buffer.set_target_frames(3);
         assert_eq!(seqs(&push(&mut buffer, 0, now)), [0]);
         assert!(
@@ -823,7 +913,7 @@ mod tests {
     #[test]
     fn sequence_wrap_is_reordered_in_half_range_order() {
         let now = Instant::now();
-        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20));
+        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20), DEFAULT_MAX_TARGET_MS);
         buffer.set_target_frames(3);
         assert_eq!(seqs(&push(&mut buffer, u32::MAX, now)), [u32::MAX]);
         assert!(push(&mut buffer, 1, now).ready.is_empty());
@@ -833,7 +923,7 @@ mod tests {
     #[test]
     fn delayed_redundant_copies_are_silently_deduplicated() {
         let now = Instant::now();
-        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20));
+        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20), DEFAULT_MAX_TARGET_MS);
         buffer.set_target_frames(3);
 
         assert!(push(&mut buffer, 0, now).accepted_new_seq);
@@ -847,7 +937,7 @@ mod tests {
     #[test]
     fn duplicate_pending_copy_does_not_consume_reorder_capacity() {
         let now = Instant::now();
-        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20));
+        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20), DEFAULT_MAX_TARGET_MS);
         buffer.set_target_frames(3);
 
         assert_eq!(seqs(&push(&mut buffer, 0, now)), [0]);
@@ -862,7 +952,7 @@ mod tests {
     fn depth_rises_immediately_and_shrinks_only_after_stable_hysteresis() {
         // 起步档与中等抖动档已拆成两个常量（第 114 轮）：这条测的是**升降档迟滞**，
         // 所以显式把起点抬到中等抖动档，不依赖 new() 的起步值 —— 否则一调起步延迟就会连带改这里。
-        let mut depth = AdaptiveJitterDepth::new(20);
+        let mut depth = AdaptiveJitterDepth::new(20, DEFAULT_MAX_TARGET_MS);
         depth.raise_to(frames_for_ms(DEFAULT_TARGET_MS, 20));
         depth.raise_to(3);
         assert_eq!(depth.observe(Some(2_000), 1, 20_000), 3);
@@ -878,7 +968,7 @@ mod tests {
 
     #[test]
     fn one_playout_underrun_raises_only_once_at_ten_ms() {
-        let mut depth = AdaptiveJitterDepth::new(10);
+        let mut depth = AdaptiveJitterDepth::new(10, DEFAULT_MAX_TARGET_MS);
         depth.raise_to(3);
         assert_eq!(depth.observe(Some(2_000), 1, 10_000), 3);
         for _ in 0..STABLE_WINDOWS_TO_SHRINK - 1 {
@@ -891,7 +981,7 @@ mod tests {
     fn a_fresh_controller_starts_at_the_minimum_depth() {
         // 起步档 = 最小档 = 20 ms：它是**出声延迟**的直接来源。这条断言防止有人把起步值
         // 悄悄抬回中等抖动档 —— 那会白送一档延迟（第 114 轮实测：回环 P50 +27.9 ms）。
-        let mut depth = AdaptiveJitterDepth::new(20);
+        let mut depth = AdaptiveJitterDepth::new(20, DEFAULT_MAX_TARGET_MS);
         assert_eq!(depth.target_frames, frames_for_ms(INITIAL_TARGET_MS, 20));
         assert_eq!(INITIAL_TARGET_MS, MIN_TARGET_MS);
         assert_eq!(
@@ -908,22 +998,22 @@ mod tests {
 
     #[test]
     fn jitter_thresholds_map_to_twenty_forty_and_sixty_ms() {
-        let mut low = AdaptiveJitterDepth::new(20);
+        let mut low = AdaptiveJitterDepth::new(20, DEFAULT_MAX_TARGET_MS);
         for _ in 0..STABLE_WINDOWS_TO_SHRINK {
             low.observe(Some(5_000), 0, 20_000);
         }
         assert_eq!(low.target_frames, 1);
 
-        let mut medium = AdaptiveJitterDepth::new(20);
+        let mut medium = AdaptiveJitterDepth::new(20, DEFAULT_MAX_TARGET_MS);
         assert_eq!(medium.observe(Some(20_000), 0, 20_000), 2);
 
-        let mut high = AdaptiveJitterDepth::new(20);
+        let mut high = AdaptiveJitterDepth::new(20, DEFAULT_MAX_TARGET_MS);
         assert_eq!(high.observe(Some(20_001), 0, 20_000), 3);
     }
 
     #[test]
     fn renewed_jitter_or_missing_measurements_cancel_fast_recovery() {
-        let mut depth = AdaptiveJitterDepth::new(20);
+        let mut depth = AdaptiveJitterDepth::new(20, DEFAULT_MAX_TARGET_MS);
         depth.raise_to(6);
         for _ in 0..4 {
             assert_eq!(depth.observe(Some(2_000), 0, 20_000), 6);
@@ -941,7 +1031,7 @@ mod tests {
 
     #[test]
     fn sparse_burst_peak_raises_immediately_and_recovers_with_hysteresis() {
-        let mut depth = AdaptiveJitterDepth::new(20);
+        let mut depth = AdaptiveJitterDepth::new(20, DEFAULT_MAX_TARGET_MS);
         // 正常低抖动窗口：峰值 0 不改变最小档。
         assert_eq!(depth.observe_with_peak(Some(2_000), Some(0), 0, 20_000), 1);
         // 单次 100 ms 峰值：ceil(100 / 20) + 1 = 6 帧（120 ms 上限），立即升档。
@@ -988,7 +1078,7 @@ mod tests {
             "峰值记录 110 ms 间隔中的 100 ms 正向偏差"
         );
 
-        let mut depth = AdaptiveJitterDepth::new(10);
+        let mut depth = AdaptiveJitterDepth::new(10, DEFAULT_MAX_TARGET_MS);
         assert_eq!(
             depth.observe(Some(2_000), 0, nominal_us),
             2,
@@ -1008,7 +1098,7 @@ mod tests {
 
     #[test]
     fn burst_jitter_gets_bounded_headroom_and_eventually_returns_to_low_latency() {
-        let mut depth = AdaptiveJitterDepth::new(20);
+        let mut depth = AdaptiveJitterDepth::new(20, DEFAULT_MAX_TARGET_MS);
         assert_eq!(depth.observe(Some(70_000), 0, 20_000), 5);
         assert_eq!(depth.observe(Some(u32::MAX), 1, 20_000), 6);
         for _ in 0..25 {
@@ -1024,21 +1114,21 @@ mod tests {
         assert_eq!(frames_for_ms(MIN_TARGET_MS, 20), 1);
         assert_eq!(frames_for_ms(INITIAL_TARGET_MS, 20), 1);
         assert_eq!(frames_for_ms(DEFAULT_TARGET_MS, 20), 2);
-        assert_eq!(frames_for_ms(MAX_TARGET_MS, 20), 6);
+        assert_eq!(frames_for_ms(DEFAULT_MAX_TARGET_MS, 20), 6);
         assert_eq!(frames_for_ms(FULL_REORDER_MS, 20), 3);
         assert_eq!(frames_for_ms(REORDER_CAPACITY_MS, 20), 3);
 
         assert_eq!(frames_for_ms(MIN_TARGET_MS, 10), 2);
         assert_eq!(frames_for_ms(INITIAL_TARGET_MS, 10), 2);
         assert_eq!(frames_for_ms(DEFAULT_TARGET_MS, 10), 4);
-        assert_eq!(frames_for_ms(MAX_TARGET_MS, 10), 12);
+        assert_eq!(frames_for_ms(DEFAULT_MAX_TARGET_MS, 10), 12);
         assert_eq!(frames_for_ms(FULL_REORDER_MS, 10), 6);
         assert_eq!(frames_for_ms(REORDER_CAPACITY_MS, 10), 6);
     }
 
     #[test]
     fn ten_ms_controller_uses_doubled_depths() {
-        let mut depth = AdaptiveJitterDepth::new(10);
+        let mut depth = AdaptiveJitterDepth::new(10, DEFAULT_MAX_TARGET_MS);
         assert_eq!(depth.target_frames, 2, "起步档 20 ms 在 10 ms 帧下 = 2 帧");
         assert_eq!(
             depth.observe(Some(10_000), 0, 10_000),
@@ -1046,7 +1136,7 @@ mod tests {
             "中等抖动档 40 ms 在 10 ms 帧下 = 4 帧"
         );
 
-        let mut high = AdaptiveJitterDepth::new(10);
+        let mut high = AdaptiveJitterDepth::new(10, DEFAULT_MAX_TARGET_MS);
         high.raise_to(11);
         assert_eq!(
             high.observe(Some(u32::MAX), 1, 10_000),
@@ -1058,7 +1148,7 @@ mod tests {
     #[test]
     fn ten_ms_reorder_buffer_repairs_reordering_at_sixty_ms_target() {
         let now = Instant::now();
-        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(10));
+        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(10), DEFAULT_MAX_TARGET_MS);
         buffer.set_target_frames(6);
         assert_eq!(seqs(&push(&mut buffer, 0, now)), [0]);
         assert!(
@@ -1074,7 +1164,7 @@ mod tests {
     #[test]
     fn ten_ms_reorder_capacity_holds_six_future_packets() {
         let now = Instant::now();
-        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(10));
+        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(10), DEFAULT_MAX_TARGET_MS);
         buffer.set_target_frames(6);
         push(&mut buffer, 0, now);
         // 60 ms 容量 = 6 帧：6 个未来包都留住，第 7 个越界才强迫放行最旧包。
@@ -1091,23 +1181,42 @@ mod tests {
     #[test]
     fn frame_length_switch_rescales_depth_by_wall_clock() {
         // 混档换档（OPEN_STREAM 协商）：当前深度的**毫秒**水位不变，帧数跟着帧长重换算。
-        assert_eq!(rescale_depth_frames(1, 20, 10), 2, "20 ms → 2×10 ms");
-        assert_eq!(rescale_depth_frames(2, 10, 20), 1, "2×10 ms → 20 ms");
-        assert_eq!(rescale_depth_frames(6, 20, 10), 12, "120 ms → 12×10 ms");
-        assert_eq!(rescale_depth_frames(12, 10, 20), 6, "12×10 ms → 120 ms");
+        assert_eq!(
+            rescale_depth_frames(1, 20, 10, DEFAULT_MAX_TARGET_MS),
+            2,
+            "20 ms → 2×10 ms"
+        );
+        assert_eq!(
+            rescale_depth_frames(2, 10, 20, DEFAULT_MAX_TARGET_MS),
+            1,
+            "2×10 ms → 20 ms"
+        );
+        assert_eq!(
+            rescale_depth_frames(6, 20, 10, DEFAULT_MAX_TARGET_MS),
+            12,
+            "120 ms → 12×10 ms"
+        );
+        assert_eq!(
+            rescale_depth_frames(12, 10, 20, DEFAULT_MAX_TARGET_MS),
+            6,
+            "12×10 ms → 120 ms"
+        );
         // 重换算结果始终夹在新帧长的边界内。
-        assert_eq!(rescale_depth_frames(usize::MAX, 20, 10), 12);
-        assert_eq!(rescale_depth_frames(0, 20, 10), 2);
+        assert_eq!(
+            rescale_depth_frames(usize::MAX, 20, 10, DEFAULT_MAX_TARGET_MS),
+            12
+        );
+        assert_eq!(rescale_depth_frames(0, 20, 10, DEFAULT_MAX_TARGET_MS), 2);
     }
 
     #[test]
     fn controller_switch_to_ten_ms_rescales_target_and_bounds() {
         // 20 → 10：起步 1 帧（20 ms）重换算为 2 帧，随后 min/中等/上限边界全部按 10 ms 帧计。
-        let mut depth = AdaptiveJitterDepth::new(20);
+        let mut depth = AdaptiveJitterDepth::new(20, DEFAULT_MAX_TARGET_MS);
         depth.set_frame_ms(10);
         assert_eq!(depth.target_frames, 2, "20 ms 水位在 10 ms 帧下 = 2 帧");
         assert_eq!(depth.observe(Some(10_000), 0, 10_000), 4);
-        let mut high = AdaptiveJitterDepth::new(20);
+        let mut high = AdaptiveJitterDepth::new(20, DEFAULT_MAX_TARGET_MS);
         high.raise_to(6);
         high.set_frame_ms(10);
         assert_eq!(high.target_frames, 12, "120 ms 水位在 10 ms 帧下 = 12 帧");
@@ -1121,7 +1230,7 @@ mod tests {
     #[test]
     fn controller_switch_to_twenty_ms_rescales_target_and_bounds() {
         // 10 → 20：4 帧（40 ms）重换算为 2 帧，升档上限回到 6 帧。
-        let mut depth = AdaptiveJitterDepth::new(10);
+        let mut depth = AdaptiveJitterDepth::new(10, DEFAULT_MAX_TARGET_MS);
         depth.raise_to(4);
         depth.set_frame_ms(20);
         assert_eq!(depth.target_frames, 2, "40 ms 水位在 20 ms 帧下 = 2 帧");
@@ -1135,12 +1244,12 @@ mod tests {
     fn playout_rebuffer_holds_only_the_bounded_depth_deficit() {
         // 20 ms 档总 Hold 预算封顶 1 帧（20 ms）：即使目标一次升 2 档，也只冻结一拍。
         let now = Instant::now();
-        let mut from_forty = PlayoutDepthState::new(2, 20);
+        let mut from_forty = PlayoutDepthState::new(2, 20, DEFAULT_MAX_TARGET_MS);
         assert_eq!(from_forty.action(3, 0, now), PlayoutDepthAction::Hold);
         assert_eq!(from_forty.action(3, 0, now), PlayoutDepthAction::Play);
         assert_eq!(from_forty.active_frames(), 3);
 
-        let mut from_twenty = PlayoutDepthState::new(1, 20);
+        let mut from_twenty = PlayoutDepthState::new(1, 20, DEFAULT_MAX_TARGET_MS);
         assert_eq!(from_twenty.action(3, 1, now), PlayoutDepthAction::Hold);
         assert_eq!(from_twenty.action(3, 2, now), PlayoutDepthAction::Play);
         assert_eq!(from_twenty.active_frames(), 3);
@@ -1149,7 +1258,7 @@ mod tests {
     #[test]
     fn playout_rebuffer_finishes_early_when_target_depth_arrives() {
         let now = Instant::now();
-        let mut state = PlayoutDepthState::new(2, 20);
+        let mut state = PlayoutDepthState::new(2, 20, DEFAULT_MAX_TARGET_MS);
         assert_eq!(state.action(3, 1, now), PlayoutDepthAction::Hold);
         assert_eq!(state.action(3, 3, now), PlayoutDepthAction::Play);
         assert_eq!(state.active_frames(), 3);
@@ -1158,7 +1267,7 @@ mod tests {
     #[test]
     fn max_depth_underrun_can_refill_without_another_depth_raise() {
         let now = Instant::now();
-        let mut state = PlayoutDepthState::new(3, 20);
+        let mut state = PlayoutDepthState::new(3, 20, DEFAULT_MAX_TARGET_MS);
         state.refill_after_underrun(1);
 
         // 补水只允许 20 ms 档 1 帧 Hold，随后恢复 Play，不因目标已是上限而再升档。
@@ -1188,7 +1297,7 @@ mod tests {
         ];
         let mut previous = 0usize;
         for (jitter, expected) in ten {
-            let mapped = map_jitter_frames(jitter, 10_000, 10);
+            let mapped = map_jitter_frames(jitter, 10_000, 10, DEFAULT_MAX_TARGET_MS);
             assert_eq!(mapped, expected, "10 ms 档 jitter={jitter} µs");
             assert!(mapped >= previous, "10 ms 映射必须单调不降");
             previous = mapped;
@@ -1211,7 +1320,7 @@ mod tests {
         ];
         let mut previous = 0usize;
         for (jitter, expected) in twenty {
-            let mapped = map_jitter_frames(jitter, 20_000, 20);
+            let mapped = map_jitter_frames(jitter, 20_000, 20, DEFAULT_MAX_TARGET_MS);
             assert_eq!(mapped, expected, "20 ms 档 jitter={jitter} µs");
             assert!(mapped >= previous, "20 ms 映射必须单调不降");
             previous = mapped;
@@ -1234,14 +1343,14 @@ mod tests {
                 120_000,
                 u32::MAX,
             ] {
-                let mut depth = AdaptiveJitterDepth::new(frame_ms);
+                let mut depth = AdaptiveJitterDepth::new(frame_ms, DEFAULT_MAX_TARGET_MS);
                 let target = depth.observe_with_peak(Some(jitter), Some(jitter), 0, frame_us);
-                let pure = map_jitter_frames(jitter, frame_us, frame_ms);
+                let pure = map_jitter_frames(jitter, frame_us, frame_ms, DEFAULT_MAX_TARGET_MS);
                 assert_eq!(target, pure, "{frame_ms} ms 档 jitter={jitter}");
             }
             let mut previous = 0usize;
             for jitter in (0..=120_000u32).step_by(1_000) {
-                let mut depth = AdaptiveJitterDepth::new(frame_ms);
+                let mut depth = AdaptiveJitterDepth::new(frame_ms, DEFAULT_MAX_TARGET_MS);
                 let target = depth.observe_with_peak(Some(jitter), Some(jitter), 0, frame_us);
                 assert!(
                     target >= previous,
@@ -1254,7 +1363,7 @@ mod tests {
 
     #[test]
     fn relative_lateness_raises_immediately_and_recovers_slowly() {
-        let mut depth = AdaptiveJitterDepth::new(10);
+        let mut depth = AdaptiveJitterDepth::new(10, DEFAULT_MAX_TARGET_MS);
         assert_eq!(depth.observe_relative_lateness(80_000, 10_000), 9);
         assert_eq!(
             depth.target_frames, 9,
@@ -1273,13 +1382,31 @@ mod tests {
 
     #[test]
     fn measured_gap_rise_covers_deficit_and_caps_at_max() {
-        assert_eq!(rise_target_for_measured_gap(6, 4, 10), 10);
-        assert_eq!(rise_target_for_measured_gap(6, 100, 10), 12);
-        assert_eq!(rise_target_for_measured_gap(1, 3, 20), 4);
-        assert_eq!(rise_target_for_measured_gap(6, 5, 20), 6);
+        assert_eq!(
+            rise_target_for_measured_gap(6, 4, 10, DEFAULT_MAX_TARGET_MS),
+            10
+        );
+        assert_eq!(
+            rise_target_for_measured_gap(6, 100, 10, DEFAULT_MAX_TARGET_MS),
+            12
+        );
+        assert_eq!(
+            rise_target_for_measured_gap(1, 3, 20, DEFAULT_MAX_TARGET_MS),
+            4
+        );
+        assert_eq!(
+            rise_target_for_measured_gap(6, 5, 20, DEFAULT_MAX_TARGET_MS),
+            6
+        );
         // 门槛不低于最小档。
-        assert_eq!(rise_target_for_measured_gap(0, 0, 20), 1);
-        assert_eq!(rise_target_for_measured_gap(0, 0, 10), 2);
+        assert_eq!(
+            rise_target_for_measured_gap(0, 0, 20, DEFAULT_MAX_TARGET_MS),
+            1
+        );
+        assert_eq!(
+            rise_target_for_measured_gap(0, 0, 10, DEFAULT_MAX_TARGET_MS),
+            2
+        );
     }
 
     /// 直接复现 Codex 指出的 10 ms 场景：空队 → Missing 升档 6→7 → 80 ms 后回包。
@@ -1288,7 +1415,7 @@ mod tests {
     #[test]
     fn ten_ms_gap_raise_and_refill_never_exceeds_hold_budget() {
         let start = Instant::now();
-        let mut state = PlayoutDepthState::new(6, 10);
+        let mut state = PlayoutDepthState::new(6, 10, DEFAULT_MAX_TARGET_MS);
 
         // 空队阶段：共享目标因 Missing 从 6 升到 7，队列里还没有任何帧。
         let mut holds_empty = 0usize;
@@ -1325,7 +1452,7 @@ mod tests {
     #[test]
     fn refill_and_target_changes_cannot_refill_the_same_hold_budget() {
         let start = Instant::now();
-        let mut state = PlayoutDepthState::new(6, 10);
+        let mut state = PlayoutDepthState::new(6, 10, DEFAULT_MAX_TARGET_MS);
 
         // 第一拍 Hold 消耗 1/2 预算，此时回包并有 1 帧水位。
         assert_eq!(
@@ -1354,7 +1481,7 @@ mod tests {
     #[test]
     fn full_recovery_or_downshift_resets_the_hold_episode() {
         let start = Instant::now();
-        let mut state = PlayoutDepthState::new(2, 20);
+        let mut state = PlayoutDepthState::new(2, 20, DEFAULT_MAX_TARGET_MS);
 
         // 第一次升档：20 ms 档 1 帧预算。
         assert_eq!(state.action(3, 0, start), PlayoutDepthAction::Hold);
@@ -1382,11 +1509,11 @@ mod tests {
     #[test]
     fn playout_downshift_drops_only_real_excess_depth() {
         let now = Instant::now();
-        let mut state = PlayoutDepthState::new(3, 20);
+        let mut state = PlayoutDepthState::new(3, 20, DEFAULT_MAX_TARGET_MS);
         assert_eq!(state.action(2, 3, now), PlayoutDepthAction::DropOldest(1));
         assert_eq!(state.active_frames(), 2);
 
-        let mut already_shallow = PlayoutDepthState::new(3, 20);
+        let mut already_shallow = PlayoutDepthState::new(3, 20, DEFAULT_MAX_TARGET_MS);
         assert_eq!(already_shallow.action(2, 2, now), PlayoutDepthAction::Play);
         assert_eq!(already_shallow.active_frames(), 2);
     }
@@ -1394,7 +1521,7 @@ mod tests {
     #[test]
     fn steady_state_settles_sustained_excess_one_frame_per_window() {
         let start = Instant::now();
-        let mut state = PlayoutDepthState::new(2, 20);
+        let mut state = PlayoutDepthState::new(2, 20, DEFAULT_MAX_TARGET_MS);
         // 持续盈余（目标 2 帧、水位 5 帧）：窗口内不结算，到点结算一帧，然后重新计时。
         assert_eq!(state.action(2, 5, start), PlayoutDepthAction::Play);
         assert_eq!(
@@ -1421,7 +1548,7 @@ mod tests {
     #[test]
     fn transient_excess_restarts_the_settlement_window() {
         let start = Instant::now();
-        let mut state = PlayoutDepthState::new(2, 20);
+        let mut state = PlayoutDepthState::new(2, 20, DEFAULT_MAX_TARGET_MS);
         assert_eq!(state.action(2, 5, start), PlayoutDepthAction::Play);
         // 突发回落 → 计时清零；再次超标要重新计满一个窗口才结算。
         assert_eq!(
@@ -1440,7 +1567,7 @@ mod tests {
     fn one_frame_swing_above_target_never_settles() {
         // 目标之上的一整帧摆幅是正常抖动：永不结算（与被移除的「每拍丢帧」护栏相区别）。
         let start = Instant::now();
-        let mut state = PlayoutDepthState::new(2, 20);
+        let mut state = PlayoutDepthState::new(2, 20, DEFAULT_MAX_TARGET_MS);
         for beat in 0..100u64 {
             assert_eq!(
                 state.action(2, 3, start + Duration::from_millis(beat * 20)),
@@ -1452,7 +1579,7 @@ mod tests {
     #[test]
     fn gear_change_resets_the_settlement_window() {
         let start = Instant::now();
-        let mut state = PlayoutDepthState::new(3, 20);
+        let mut state = PlayoutDepthState::new(3, 20, DEFAULT_MAX_TARGET_MS);
         assert_eq!(state.action(3, 6, start), PlayoutDepthAction::Play);
         // 降档按自身口径丢一帧，同时结算计时清零。
         assert_eq!(
@@ -1471,12 +1598,12 @@ mod tests {
     #[test]
     fn controller_publish_does_not_overwrite_concurrent_underrun_raise() {
         let shared = AtomicUsize::new(3);
-        assert_eq!(publish_target(&shared, 2, 1, 20), 3);
+        assert_eq!(publish_target(&shared, 2, 1, 20, DEFAULT_MAX_TARGET_MS), 3);
         assert_eq!(shared.load(Ordering::Relaxed), 3);
     }
     #[test]
     fn retransmit_grace_holds_a_gap_until_the_deadline() {
-        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20));
+        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20), DEFAULT_MAX_TARGET_MS);
         // 与运行时同一口径：余量足够时由往返预算推导 grace（这里 = 35 ms）。
         let grace = crate::runtime::nack::retransmit_wait_budget(15_000, 120_000);
         assert_eq!(grace, Duration::from_millis(35));
@@ -1498,7 +1625,7 @@ mod tests {
 
     #[test]
     fn retransmit_grace_expires_and_original_behaviour_resumes() {
-        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20));
+        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20), DEFAULT_MAX_TARGET_MS);
         let grace = crate::runtime::nack::retransmit_wait_budget(15_000, 120_000);
         buffer.set_retransmit_grace(grace);
         let start = Instant::now();
@@ -1516,7 +1643,7 @@ mod tests {
 
     #[test]
     fn retransmit_grace_does_not_delay_a_contiguous_stream() {
-        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20));
+        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20), DEFAULT_MAX_TARGET_MS);
         let grace = crate::runtime::nack::retransmit_wait_budget(15_000, 120_000);
         buffer.set_retransmit_grace(grace);
         let start = Instant::now();
@@ -1532,7 +1659,7 @@ mod tests {
 
     #[test]
     fn closing_retransmit_grace_keeps_only_the_short_redundancy_window() {
-        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20));
+        let mut buffer = PacketReorderBuffer::new(Duration::from_millis(20), DEFAULT_MAX_TARGET_MS);
         let grace = crate::runtime::nack::retransmit_wait_budget(15_000, 120_000);
         buffer.set_retransmit_grace(grace);
         let start = Instant::now();

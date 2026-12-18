@@ -10,7 +10,7 @@
 //!
 //! # 场景
 //!
-//! FFI 引擎当**接收端**（配置 playout、`low_latency = true` 让它本地档是 10 ms），
+//! FFI 引擎当**接收端**（配置 playout；低延迟开关已移除，本地档恒为 10 ms），
 //! 原生对端当**发送端**并推 20 ms 的流。协商生效时：
 //!
 //! - FFI 侧 `peers()[0].negotiated_frame_ms == Some(20)`（跟随了发送端，不是本地 10 ms）；
@@ -112,7 +112,7 @@ async fn negotiated_frame_ms_reaches_the_ffi_peer_view() {
         data_dir: dir.path().join("phone").to_string_lossy().into(),
         listen_port: port,
         capabilities: 0,
-        low_latency: true,
+        jitter_max_ms: audiolink_engine::DEFAULT_JITTER_MAX_MS,
     };
     let local = engine_start(config, Some(Box::new(CountingFeed::default())), None)
         .await

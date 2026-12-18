@@ -715,8 +715,8 @@ m.settings_title:
   zh-CN: 设置
 
 m.settings_subtitle:
-  en: Low latency, updates, and about
-  zh-CN: 低延迟、软件更新与关于
+  en: Jitter buffer, updates, and about
+  zh-CN: 抖动缓冲、软件更新与关于
 
 m.settings_about:
   en: About
@@ -734,21 +734,21 @@ m.bridge_protocol_value:
   en: "v%{api}"
   zh-CN: "v%{api}"
 
-m.low_latency_setting:
-  en: Low latency mode
-  zh-CN: 低延迟模式
+m.jitter_priority_setting:
+  en: Jitter buffer priority
+  zh-CN: 抖动缓冲策略
 
-m.low_latency_setting_hint:
-  en: Switching restarts the audio engine immediately; current connections and audio streams are briefly interrupted.
-  zh-CN: 切换后自动重启音频引擎立即生效，当前发送/接收会短暂中断。
+m.jitter_priority_hint:
+  en: "Latency first keeps the 120 ms jitter cap; Stability first raises it to 250 ms for steadier playback on jittery networks at the cost of higher latency. Switching restarts the audio engine immediately; current send/receive streams are briefly interrupted."
+  zh-CN: "延迟优先：保持低延迟，120 ms 抖动上限；稳定优先：放宽到 250 ms 抖动缓冲，网络抖动时更稳，但延迟更高。切换后自动重启音频引擎立即生效，当前发送/接收会短暂中断。"
 
-m.low_latency_setting_on:
-  en: "On"
-  zh-CN: "已开启"
+m.jitter_priority_latency:
+  en: "Latency first (120 ms)"
+  zh-CN: "延迟优先（120 ms）"
 
-m.low_latency_setting_off:
-  en: "Off"
-  zh-CN: "已关闭"
+m.jitter_priority_stability:
+  en: "Stability first (250 ms)"
+  zh-CN: "稳定优先（250 ms）"
 
 m.update_title:
   en: Software update
@@ -865,8 +865,8 @@ settings.title:
   zh-CN: "设置"
 
 settings.subtitle:
-  en: "Tray, startup, language, updates, logs and NSH data."
-  zh-CN: "托盘、开机启动、语言、更新、日志与 NSH 数据。"
+  en: "Tray, startup, jitter buffer, language, updates, logs and NSH data."
+  zh-CN: "托盘、开机启动、抖动缓冲、语言、更新、日志与 NSH 数据。"
 
 settings.general_title:
   en: "General"
@@ -904,27 +904,35 @@ settings.autostart_error:
   en: "Startup setting failed: %{error}"
   zh-CN: "启动项设置失败：%{error}"
 
-settings.low_latency_title:
-  en: "Low latency mode"
-  zh-CN: "低延迟模式"
+settings.jitter_priority_title:
+  en: "Jitter buffer priority"
+  zh-CN: "抖动缓冲策略"
 
-settings.low_latency_body:
-  en: "Uses 10 ms Opus frames (100 packets/s) on the sending side. Switching restarts the audio engine so the new frame length applies immediately; current connections and audio streams are briefly interrupted and need to reconnect afterwards."
-  zh-CN: "发送方向使用 10 ms Opus 帧（100 包/秒）。切换后会自动重启音频引擎立即生效；当前连接与音频流会短暂中断，重启后需重新连接。"
+settings.jitter_priority_body:
+  en: "Latency first keeps the 120 ms jitter cap; Stability first raises it to 250 ms for steadier playback on jittery networks at the cost of higher latency. Switching restarts the audio engine immediately; current connections and audio streams are briefly interrupted and need to reconnect afterwards."
+  zh-CN: "延迟优先：保持低延迟，120 ms 抖动上限；稳定优先：放宽到 250 ms 抖动缓冲，网络抖动时更稳，但延迟更高。切换后会自动重启音频引擎立即生效；当前连接与音频流会短暂中断，重启后需重新连接。"
 
-settings.low_latency_source_nsh:
+settings.jitter_priority_latency:
+  en: "Latency first (120 ms)"
+  zh-CN: "延迟优先（120 ms）"
+
+settings.jitter_priority_stability:
+  en: "Stability first (250 ms)"
+  zh-CN: "稳定优先（250 ms）"
+
+settings.jitter_priority_source_nsh:
   en: "Saved in NSH settings"
   zh-CN: "来自 NSH 设置"
 
-settings.low_latency_source_default:
-  en: "Default (standard 20 ms frames)"
-  zh-CN: "默认值（标准 20 ms 帧）"
+settings.jitter_priority_source_default:
+  en: "Default (latency first, 120 ms)"
+  zh-CN: "默认值（延迟优先，120 ms）"
 
-settings.low_latency_restarting:
-  en: "Restarting the audio engine to apply the change…"
+settings.jitter_priority_restarting:
+  en: "Restarting the audio engine to apply the setting…"
   zh-CN: "正在重启音频引擎以应用设置…"
 
-settings.low_latency_restart_error:
+settings.jitter_priority_restart_error:
   en: "Engine restart failed: %{error}"
   zh-CN: "重启音频引擎失败：%{error}"
 

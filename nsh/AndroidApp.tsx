@@ -1186,7 +1186,9 @@ function App() {
     </View>
   );
 
-  const lowLatencyEnabled = computed(() => snapshot()?.settings.lowLatencyEnabled === true);
+  const jitterPriority = computed(() =>
+    snapshot()?.settings.jitterPriority === "stability" ? "stability" : "latency",
+  );
 
   const settingsPage = (
     <Scroll
@@ -1202,35 +1204,58 @@ function App() {
         <ErrorBlock errors={errors()} />
         <View class="gap-2">
           <Text class="text-foreground font-semibold" style={type("title3")}>
-            {t("m.low_latency_setting")}
+            {t("m.jitter_priority_setting")}
           </Text>
           <View class={card}>
             <Text class="text-muted-foreground" style={type("footnote")}>
-              {t("m.low_latency_setting_hint")}
+              {t("m.jitter_priority_hint")}
             </Text>
-            <Button
-              testID="low-latency-toggle"
-              onPress={() => {
-                void runCommand(Commands.settingsSetLowLatency, {
-                  enabled: !lowLatencyEnabled(),
-                });
-              }}
-              disabled={busy() !== "" || snapshot() === null}
-              selected={lowLatencyEnabled()}
-              class={`h-12 w-full flex-row items-center justify-center rounded-(--radius-control) focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${lowLatencyEnabled() ? "bg-primary active:bg-primary/90" : "bg-secondary active:opacity-80"}`}
+            <ToggleGroup
+              axis="horizontal"
+              class="flex-row gap-2"
+              accessibilityLabel={t("m.jitter_priority_setting")}
             >
-              <Text
-                classList={{
-                  "text-primary-foreground font-semibold": lowLatencyEnabled(),
-                  "text-secondary-foreground font-semibold": !lowLatencyEnabled(),
+              <Toggle
+                testID="jitter-priority-latency"
+                pressed={jitterPriority() === "latency"}
+                onChange={() => {
+                  void runCommand(Commands.settingsSetJitterPriority, { priority: "latency" });
                 }}
-                style={type("callout")}
+                disabled={busy() !== "" || snapshot() === null}
+                accessibilityLabel={t("m.jitter_priority_latency")}
+                class={`h-12 flex-1 flex-row items-center justify-center rounded-(--radius-control) border focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${jitterPriority() === "latency" ? "border-primary bg-accent" : "border-transparent bg-secondary"}`}
               >
-                {lowLatencyEnabled()
-                  ? t("m.low_latency_setting_on")
-                  : t("m.low_latency_setting_off")}
-              </Text>
-            </Button>
+                <Text
+                  classList={{
+                    "text-foreground font-semibold": jitterPriority() === "latency",
+                    "text-muted-foreground font-semibold": jitterPriority() !== "latency",
+                  }}
+                  style={type("callout")}
+                >
+                  {t("m.jitter_priority_latency")}
+                </Text>
+              </Toggle>
+              <Toggle
+                testID="jitter-priority-stability"
+                pressed={jitterPriority() === "stability"}
+                onChange={() => {
+                  void runCommand(Commands.settingsSetJitterPriority, { priority: "stability" });
+                }}
+                disabled={busy() !== "" || snapshot() === null}
+                accessibilityLabel={t("m.jitter_priority_stability")}
+                class={`h-12 flex-1 flex-row items-center justify-center rounded-(--radius-control) border focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${jitterPriority() === "stability" ? "border-primary bg-accent" : "border-transparent bg-secondary"}`}
+              >
+                <Text
+                  classList={{
+                    "text-foreground font-semibold": jitterPriority() === "stability",
+                    "text-muted-foreground font-semibold": jitterPriority() !== "stability",
+                  }}
+                  style={type("callout")}
+                >
+                  {t("m.jitter_priority_stability")}
+                </Text>
+              </Toggle>
+            </ToggleGroup>
           </View>
         </View>
         {updateCard}

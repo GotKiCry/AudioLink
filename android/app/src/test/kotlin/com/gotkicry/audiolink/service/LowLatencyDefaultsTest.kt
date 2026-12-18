@@ -16,85 +16,17 @@ import org.junit.Test
  * 而设错的后果是延迟白降（帧长缩了但缓冲还在）或反过来白白爆音。所以判定必须在这里逐条钉死。
  *
  * **规矩（沿用 PowerWhitelistMapperTest 立的第 107 轮做法）**：断言里不引用被测实现的推导，
- * 帧数与毫秒数一律写**字面量**。用 `LowLatencyDefaults.queueTargetFor(true)` 去断言它自己，
+ * 帧数与毫秒数一律写**字面量**。用 `LowLatencyDefaults.initialQueueTargetFrames()` 去断言它自己，
  * 等于让实现自己给自己判卷 —— 哪天常量被改成 1440 测试照样全绿，而真机上低延迟档就不成立了。
  */
 class LowLatencyDefaultsTest {
 
-    // ---------- 默认档位 ----------
+    // ---------- 固定初始水位（低延迟开关移除后恒为 10 ms 发送档）----------
 
     @Test
-    fun defaultIsStandardMode() {
-        assertFalse(
-            "开箱即低延迟会让升级悄悄改变老用户的带宽与耗电 —— 默认必须是标准档",
-            LowLatencyDefaults.DEFAULT_LOW_LATENCY,
-        )
-    }
-
-    // ---------- 档位 → 水位默认值 ----------
-
-    @Test
-    fun standardModeKeepsThirtyMillisecondWatermark() {
-        // 30 ms × 48 kHz = 1440 帧。写死数字，不引用 DEFAULT_QUEUE_TARGET_FRAMES。
-        assertEquals(
-            "标准档必须保持既有的 30 ms 水位，否则等于偷偷改了所有人的现状",
-            1_440,
-            LowLatencyDefaults.queueTargetFor(lowLatency = false),
-        )
-    }
-
-    @Test
-    fun lowLatencyModeKeepsOneChunkOfOutputHeadroom() {
-        assertEquals(
-            "10 ms 拉取块需要 20 ms 输出目标，才能在队列清空之前补写",
-            960,
-            LowLatencyDefaults.queueTargetFor(lowLatency = true),
-        )
-    }
-
-    @Test
-    fun theTwoModesActuallyDiffer() {
-        // 防"两个分支都返回同一个常量"这类复制粘贴错误：只断各自的绝对值还不够，
-        // 因为有人可能把两处都改成 1440 而只看到"测试全绿"。
-        assertNotEquals(
-            "两档的水位若相同，低延迟档就名不副实（帧长变了、缓冲没变）",
-            LowLatencyDefaults.queueTargetFor(lowLatency = false),
-            LowLatencyDefaults.queueTargetFor(lowLatency = true),
-        )
-    }
-
-    @Test
-    fun lowLatencyWatermarkLeavesOneChunkAheadOfTheGate() {
-        val standard = LowLatencyDefaults.queueTargetFor(lowLatency = false)
-        val lowLatency = LowLatencyDefaults.queueTargetFor(lowLatency = true)
-
-        assertEquals("低延迟目标比标准档少 10 ms", standard - 480, lowLatency)
-        assertTrue("目标必须大于一块 10 ms 音频", lowLatency > 480)
-    }
-
-    // ---------- 切换开关时的重置值 ----------
-
-    @Test
-    fun switchResetMatchesTheModeDefault() {
-        assertEquals(
-            "用户切档时水位要重置成新档的默认值（这是「档位决定默认值」的唯一一次落地）",
-            960,
-            LowLatencyDefaults.queueTargetForSwitch(lowLatency = true),
-        )
-        assertEquals(
-            "切回标准档同样要回到 30 ms，否则水位会停在 20 ms 上，与档位名实不符",
-            1_440,
-            LowLatencyDefaults.queueTargetForSwitch(lowLatency = false),
-        )
-    }
-
-    @Test
-    fun defaultTargetsAreRealWatermarks() {
-        // 0（满灌/不设目标）是一个合法的运行状态，但档位的默认值**不能**是它 ——
-        // 默认就满灌等于把延迟地板交还给"尽力写满"，档位名实不符。
-        assertTrue("档位不该把水位默认值定成 0（那是满灌/Hold 档，不是延迟档）",
-            LowLatencyDefaults.queueTargetFor(true) > 0)
-        assertTrue("标准档同理，默认值必须是真实水位", LowLatencyDefaults.queueTargetFor(false) > 0)
+    fun initialWatermarkMatchesAlwaysOnLowLatencyProfile() {
+        // 10 ms 拉取块需要 20 ms 输出目标（960 帧），写死字面量。
+        assertEquals(960, LowLatencyDefaults.initialQueueTargetFrames())
     }
 
     // ---------- 帧长联动：协商帧长 → 水位 ----------

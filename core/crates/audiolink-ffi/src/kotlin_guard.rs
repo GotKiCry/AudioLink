@@ -384,6 +384,26 @@ mod tests {
         assert!(hostile_doc_lines("// 普通注释 /* 无所谓 */").is_empty());
     }
 
+    /// 护栏 4b：`EngineStartConfig` 已用 `jitter_max_ms`（默认 120 = 延迟优先）替换
+    /// 旧 `low_latency` 开关；两者任一漂移都说明 Rust 侧与生成物没同步。
+    #[test]
+    fn 生成物_engine_start_config_含抖动上限默认120_且无低延迟开关() {
+        let files = generated_bindings();
+        assert!(!files.is_empty(), "找不到生成的 Kotlin 绑定");
+        let text: String = files
+            .iter()
+            .filter_map(|file| std::fs::read_to_string(file).ok())
+            .collect();
+        assert!(
+            text.contains("var `jitterMaxMs`: kotlin.UInt = 120u"),
+            "生成物 EngineStartConfig 缺少 `jitterMaxMs` 默认 120"
+        );
+        assert!(
+            !text.contains("var `lowLatency`"),
+            "低延迟开关字段已移除，生成物不应再出现 lowLatency"
+        );
+    }
+
     /// 护栏 4：生成物里的 **record 字段**与 Rust 侧逐字段一致（含声明顺序）。
     ///
     /// # 为什么必须有它（实测结论，不是推测）

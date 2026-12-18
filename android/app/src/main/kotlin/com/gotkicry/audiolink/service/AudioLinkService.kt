@@ -255,7 +255,7 @@ class AudioLinkService : Service() {
 
         /**
          * 当前存活的 [AudioLinkService] 实例（主线程生命周期登记：`onCreate` 写入、
-         * `onDestroy` 清除）。低延迟开关在 UI 线程调用 companion 的 [setLowLatency]，
+         * `onDestroy` 清除）。延迟/稳定优先在 UI 线程调用 companion 的 [setJitterPriority]，
          * 需要热重启引擎时只对这个实例的主线程 post；已销毁的旧实例绝不会被操作。
          */
         @Volatile
@@ -291,74 +291,57 @@ class AudioLinkService : Service() {
          * 为什么走"请求 + 每拍下发"而不是直接持有播放器：AudioTrack 的亲和性纪律要求
          * 所有设备调用都发生在播放线程上，别的线程只允许改一个标量意图。
          *
-         * 取值只有一个来源 —— [LowLatencyDefaults] 的默认值规则（档位切换 / 协商帧长确立时重置）；
+         * 取值只有一个自动来源 —— [LowLatencyDefaults] 的协商帧长规则（确立/变化时重置）；
+         * 低延迟开关移除后引擎始终以 10 ms 帧启动，初始默认值为 20 ms 输出目标（960 帧）。
          * 诊断页曾经的手动滑杆已随 task-8 结论下线（2026-10，见 docs/12 §2.1b 与 §11.15）。
          *
-         * **初值恒为标准档（1440）**，不读持久化开关：这是**进程级**（companion）的标量，
-         * 没有 `Context` 可读设置 —— 而"本会话该用哪个默认值"这件事由 `onCreate` 里的
-         * [applyLowLatencyDefault] 在拿到 `Context` 之后落地。
-         * 类初始化里**不能**做设置读取，否则 first-touch 时机（可能在 UI 线程的任意一刻）
-         * 会变成一次磁盘 IO。
+         * 这是**进程级**（companion）的标量；`onCreate` 会显式重置为初始默认值。
          */
         @Volatile
-        private var requestedQueueTargetFrames: Int = LowLatencyPlayer.DEFAULT_QUEUE_TARGET_FRAMES
+        private var requestedQueueTargetFrames: Int = LowLatencyDefaults.initialQueueTargetFrames()
 
         /**
-         * 低延迟档的**会话内镜像**（值来自 [LowLatencyPreference]，服务创建时读一次）。
+         * 延迟/稳定优先的**会话内镜像**（值来自 [JitterPriorityPreference]，服务创建时读一次）。
          *
-         * 与 [requestedQueueTargetFrames] 同域（companion）的理由：开关的读写都发生在
-         * **没有 Service 实例**的时刻 —— [setLowLatency] 由 UI 直接调用（此服务未必在跑），
-         * 而水位那个标量本来就是进程级的。
-         *
+         * 与 [requestedQueueTargetFrames] 同域（companion）的理由：偏好的读写发生在
+         * **没有 Service 实例**的时刻 —— [setJitterPriority] 由 UI 直接调用（此服务未必在跑）。
          * **唯一消费者是引擎接线**（`engineStart` 现取，见那里的注释）。
-         * ⚠️ **UI 不许读它**：镜像在「服务从未跑过」的进程里还停在初值 `false`，而设置页
-         * 完全可能在这种进程里被打开（前台服务由用户点按钮才拉起）—— 那时显示的值是错的。
-         * UI 一律读 [LowLatencyPreference]（盘的唯一真相）。
-         *
-         * **不在读取处复读 SharedPreferences**：理由见 [setLowLatency] 第 1 条。
+         * UI 一律读 [JitterPriorityPreference]（盘的唯一真相）。
          */
         @Volatile
-        private var lowLatencyEnabled: Boolean = LowLatencyDefaults.DEFAULT_LOW_LATENCY
+        private var jitterPriority: JitterPriority = JitterPriority.DEFAULT
 
         /** UI 请求：把环统计的「区间增量」基线挪到当前值。 */
         @Volatile
         private var ringWindowResetRequested: Boolean = false
 
-        // ---- 低延迟档：持久化开关 + 水位默认值联动 ----
+        // ---- 延迟/稳定优先：持久化 + 引擎抖动上限热切换 ----
 
         /**
-         * UI → 服务：切换低延迟档。**落盘 + 更新会话镜像与水位默认值；引擎在跑则自动重启引擎立即生效**。
+         * UI → 服务：切换延迟/稳定优先。**落盘 + 更新会话镜像；引擎在跑则自动重启引擎立即生效**。
          *
-         * 四件事的顺序就是语义：
-         * 1. **落盘**（[LowLatencyPreference.setEnabled]）：作为下次冷启动的持久偏好；
-         * 2. **更新会话镜像**：让 `engineStart` 立刻读到新档位，UI 也立刻看到新状态；
-         * 3. **重置水位**到新档的默认值（[LowLatencyDefaults.queueTargetForSwitch]）：
-         *    这是"档位决定默认值"的唯一一次落地（关系与理由见 [LowLatencyDefaults] 的类注释）；
-         * 4. **热重启引擎**（仅当值确实变化且引擎正在运行/启动时）：把 `stopEngine(); startEngine()`
-         *    投递到既有 Service 实例主线程串行执行（见 [LowLatencyHotApply]）。`engineStart`
-         *    在 `engineOperations` 队列里位于 stop 之后，重新读取新的 [lowLatencyEnabled] 生效。
+         * 1. **落盘**（[JitterPriorityPreference.write]）：作为下次冷启动的持久偏好；
+         * 2. **更新会话镜像**：让 `engineStart` 立刻读到新上限（延迟优先 120 ms / 稳定优先 250 ms）；
+         * 3. **热重启引擎**（仅当值变化且引擎正在运行/启动时）：把 `stopEngine(); startEngine()`
+         *    投递到既有 Service 实例主线程串行执行（见 [JitterPriorityHotApply]）。`engineStart`
+         *    在 `engineOperations` 队列里位于 stop 之后，重新读取新的 [jitterPriority] 生效。
          *
-         * **为什么不重启前台服务/Activity/整个应用**：只重建内核引擎，前台服务、通知与
-         * AudioTrack 播放器都不动；但当前连接与音频流会短暂中断，重启后需要重新连接/协商
-         * （与切换发送源导致的内核重启同一策略）。引擎没在跑时只保存偏好，下次启动自然生效。
-         *
-         * 线程安全：本方法可从任意线程调用（NSH host 命令与设置页开关都在主线程）；
-         * 对实例的操作经 `mainHandler.post` 回到主线程，并在执行时再次核对实例未销毁/未被替换。
-         * 注意：这里**不碰** `player`/`AudioTrack` —— 实际下发给播放线程仍由 [refreshState] 每拍完成。
+         * 只重建内核引擎，前台服务、通知与 AudioTrack 播放器都不动；当前连接与音频流会短暂中断，
+         * 重启后需要重新连接/协商。引擎没在跑时只保存偏好，下次启动自然生效。
+         * 切换不改变播放水位默认值（水位只跟随协商帧长，见 [applyNegotiatedFrameWatermark]）。
          */
-        fun setLowLatency(context: Context, enabled: Boolean) {
-            val previous = LowLatencyPreference.isEnabled(context)
-            LowLatencyPreference.setEnabled(context, enabled)
-            lowLatencyEnabled = enabled
-            requestedQueueTargetFrames = LowLatencyDefaults.queueTargetForSwitch(enabled)
-            val valueChanged = previous != enabled
+        fun setJitterPriority(context: Context, priority: JitterPriority) {
+            val previous = JitterPriorityPreference.read(context)
+            JitterPriorityPreference.write(context, priority)
+            jitterPriority = priority
+            val valueChanged = previous != priority
             if (!valueChanged) return
             val instance = activeInstance ?: return
             instance.mainHandler.post {
                 if (instance.destroyed || activeInstance !== instance) return@post
-                val desired = lowLatencyEnabled
-                val engineNeedsNewValue = instance.engineLowLatency != desired
-                if (!LowLatencyHotApply.shouldRestartEngine(
+                val desired = jitterPriority
+                val engineNeedsNewValue = instance.engineJitterPriority != desired
+                if (!JitterPriorityHotApply.shouldRestartEngine(
                         valueChanged = engineNeedsNewValue,
                         engineActive = instance.engineLifecycle.isActive,
                     )
@@ -366,7 +349,7 @@ class AudioLinkService : Service() {
                     return@post
                 }
                 // 与发送源跨态切换同一安全路径：清旧对端快照 + 停止旧引擎，
-                // 新的 start 排在进程级队列里 stop 完成之后，重新读取新 lowLatencyEnabled。
+                // 新的 start 排在进程级队列里 stop 完成之后，重新读取新 jitterPriority。
                 instance.stopEngine()
                 instance.startEngine()
             }
@@ -481,16 +464,16 @@ class AudioLinkService : Service() {
     private var engineStatus: LocalStatus? = null
     private var engineError: String? = null
 
-    /** 本次引擎启动实际传给内核的 lowLatency 值；用于合并重复/连点触发的重启请求。 */
+    /** 本次引擎启动实际传给内核的延迟/稳定优先值；用于合并重复/连点触发的重启请求。 */
     @Volatile
-    private var engineLowLatency: Boolean? = null
+    private var engineJitterPriority: JitterPriority? = null
 
     private val engineLifecycle = EngineLifecycle(
         queue = engineOperations,
         startEngine = {
             withContext(Dispatchers.IO) {
-                val lowLatency = AudioLinkService.lowLatencyEnabled
-                engineLowLatency = lowLatency
+                val priority = AudioLinkService.jitterPriority
+                engineJitterPriority = priority
                 engineStart(
                     EngineStartConfig(
                         nodeName = Build.MODEL.orEmpty().ifBlank { "Android" },
@@ -499,21 +482,14 @@ class AudioLinkService : Service() {
                         // §13：把「这台设备具备哪些采集能力」告诉内核，由它带进握手协商 ——
                         // 不声明的话，内录/麦克风已经可用而对端永远不知道（见 [declaredCapabilities]）。
                         capabilities = declaredCapabilities(),
-                        // 传输档位：低延迟档 = 10 ms Opus 帧（内核 m1_low_delay_tight()），
-                        // 标准档 = 20 ms（内核默认，与升级前行为完全一致）。
+                        // 低延迟开关已移除：内核始终以 10 ms Opus 帧（m1_low_delay_tight()）启动；
+                        // 这里只传延迟优先 / 稳定优先对应的接收端抖动上限（120 / 250 ms）。
+                        // 接收方向仍按对端 `OPEN_STREAM.codec_prefs` 跟随帧长解码，
+                        // 壳侧用协商结果同步播放水位（见 [applyNegotiatedFrameWatermark]）。
                         //
-                        // ⚠️ 这是**发送方向**的档位：本机推流时用它编码，`OPEN_STREAM.codec_prefs` 报出的也是它。
-                        // 接收方向**不再要求两端同档** —— 内核已实现帧长联动，接收端读对端报的帧长并跟随解码
-                        // （协商结果见 `PeerView.negotiatedFrameMs`，壳侧用它把播放水位一并跟到配套值，
-                        // 见 [applyNegotiatedFrameWatermark]）。
-                        //
-                        // **读会话镜像，不回读 SharedPreferences**：镜像的初值就是 onCreate 从盘上读来的
-                        // （applyLowLatencyDefault），用户点开关又会同步更新它。这样引擎启动不必做磁盘 IO
-                        // —— 注意这里已经在 `withContext(Dispatchers.IO)` 里，IO 本身不违规，
-                        // 真正的理由是**单一数据源**：盘上值与会话内镜像若有分歧（例如用户切了开关但写盘失败），
-                        // 应该以"用户这次会话看到的状态"为准，而不是悄悄用回盘上的旧值。
-                        // 每次启动（含低延迟热重启）都在执行时读取会话镜像。
-                        lowLatency = lowLatency,
+                        // 读会话镜像而非回读 SharedPreferences：镜像由 onCreate 从盘上读入、
+                        // 切换时同步更新，避免同一次会话里盘与内存分歧。
+                        jitterMaxMs = priority.jitterMaxMs.toUInt(),
                     ),
                     playout = pcmFeed,
                     capture = captureArgument(),
@@ -578,6 +554,8 @@ class AudioLinkService : Service() {
         val s = _state.value
         writer.println(
             "ui: playing=${s.playing} engine=${s.engineRunning} " +
+                "jitterPriority=${AudioLinkService.jitterPriority.wire} " +
+                "jitterMaxMs=${AudioLinkService.jitterPriority.jitterMaxMs} " +
                 "trackUnderruns=${s.trackUnderruns} sourceUnderruns=${s.sourceUnderruns} " +
                 "ring=${s.ringBufferedFrames}/${s.ringCapacityFrames} " +
                 "ringOverflow=${s.ringOverflowFrames} ringUnderruns=${s.ringUnderruns} " +
@@ -622,9 +600,9 @@ class AudioLinkService : Service() {
         super.onCreate()
         activeInstance = this
         createChannel()
-        // 低延迟档：服务创建时把持久化的开关读进会话镜像，并让水位默认值跟上；
-        // 运行中切换档位由 companion 的 setLowLatency 投递到本实例主线程热重启引擎。
-        applyLowLatencyDefault()
+        // 延迟/稳定优先：服务创建时把持久化偏好读进会话镜像，水位回到初始默认值；
+        // 运行中切换由 companion 的 setJitterPriority 投递到本实例主线程热重启引擎。
+        applyStartupDefaults()
         // 区间口径要在**服务创建时**就起算：环计数从这个实例的 0 开始，
         // 若时长留在"未开始"状态，UI 会出现"区间时长 0 s 而增量 4000 万帧"这种自相矛盾的读数。
         ringWindowStartUptimeMs = SystemClock.uptimeMillis()
@@ -632,30 +610,24 @@ class AudioLinkService : Service() {
     }
 
     /**
-     * 从持久化读一次低延迟档，落到会话镜像 + 水位默认值。
+     * 服务创建时从持久化读一次延迟/稳定优先，落到会话镜像；水位回到初始默认值。
      *
      * **幂等，且刻意"覆盖式"**：每次服务创建都按盘上的值重置一次。
-     * Service 重建意味着前台服务被杀过一轮（进程可能还活着、Activity 可能还在），
-     * 此时回到"盘上档位对应的默认值"是可预期的行为 —— 水位没有其它来源可保留。
-     *
-     * 注意它**不**回写盘：读到的值就是盘上的值，回写只是多余的 IO。
+     * 旧 `low_latency` 键不会被读取（开关已移除，旧配置直接忽略）。
      */
-    private fun applyLowLatencyDefault() {
-        val enabled = LowLatencyPreference.isEnabled(this)
-        // 先写镜像再取默认值：两步都在主线程（onCreate），顺序不构成竞态，
-        // 但按"先状态、后派生"写更清楚 —— 水位默认值是镜像的函数。
-        AudioLinkService.lowLatencyEnabled = enabled
-        requestedQueueTargetFrames = LowLatencyDefaults.queueTargetFor(enabled)
+    private fun applyStartupDefaults() {
+        AudioLinkService.jitterPriority = JitterPriorityPreference.read(this)
+        requestedQueueTargetFrames = LowLatencyDefaults.initialQueueTargetFrames()
     }
 
     /**
      * 水位跟随**协商帧长**（帧长联动）—— 每拍在 [refreshState] 里消费一次 peers 快照。
      *
      * ## 它解决什么
-     * 帧长联动落地后，接收端的帧长由**发送端**决定，本端开关只管发送方向。水位是帧长的配套值
-     * （10 ms 帧配 960 帧输出目标），所以它必须跟着**协商结果**走，而不是跟着本端开关走。
-     * 否则「本端没开低延迟档、对端用 10 ms 推流」这条最常见的组合下，帧长是 10 ms 而水位停在
-     * 30 ms —— 帧长缩了、缓冲没缩，用户听到的改善被缓冲吃掉大半。
+     * 发送端决定接收端帧长；水位是帧长的配套值（10 ms 帧配 960 帧输出目标、
+     * 旧对端 20 ms 帧配 1440 帧输出目标），所以它必须跟着**协商结果**走。
+     * 否则「对端用 10 ms 推流、本端水位停在 30 ms」时，帧长缩了、缓冲没缩，
+     * 用户听到的改善被缓冲吃掉大半。
      *
      * ## 为什么是"重置默认值"而不是"持续下发"
      * 水位的唯一来源就是 [LowLatencyDefaults] 的默认值规则（诊断页手动滑杆已随 task-8 结论
@@ -802,7 +774,7 @@ class AudioLinkService : Service() {
     }
 
     override fun onDestroy() {
-        // 先摘掉活跃实例登记：之后 companion::setLowLatency 不会再向这个已销毁实例投递操作。
+        // 先摘掉活跃实例登记：之后 companion::setJitterPriority 不会再向这个已销毁实例投递操作。
         if (activeInstance === this) activeInstance = null
         // 必须先失效发布权限：音频/引擎收尾可能晚于新的 Service 实例。
         destroyed = true

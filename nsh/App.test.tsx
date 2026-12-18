@@ -197,7 +197,8 @@ function makeSnapshot(peers: Peer[], overrides: Partial<Snapshot> = {}): Snapsho
     listenAddr: "0.0.0.0:58290",
     lanAddr: "192.168.3.10:58290",
     protoVersion: "0x0201",
-    codecSummary: "48 kHz · 2 ch · Opus 160 kbps · 20 ms",
+    codecSummary: "48 kHz · 2 ch · Opus 160 kbps · 10 ms",
+    jitterMaxMs: 120,
     captureBackend: "wasapi-loopback",
     playoutBackend: "wasapi-render",
     captureDevice: "",
@@ -296,8 +297,9 @@ function stubCore(snapshot: Snapshot) {
         logDir: "C:\\test\\logs",
         coreLogFile: "C:\\test\\logs\\core.log",
         nshLogFile: "C:\\test\\logs\\app.log",
-        lowLatency: false,
-        lowLatencySource: "default",
+        jitterPriority: "latency",
+        jitterPrioritySource: "default",
+        jitterMaxMs: 120,
         identityPresent: true,
         identityIdShort: "NODE0001",
         updateFeedUrl: "",
@@ -763,8 +765,13 @@ test("settings screen shows tray, startup, logs, NSH data and update states", as
   await app.press("text:设置");
   await app.waitFor("text:关闭到托盘");
   expect(app.texts()).toContain("开机自启");
-  expect(app.texts()).toContain("低延迟模式");
+  expect(app.texts()).toContain("抖动缓冲策略");
+  expect(app.texts()).toContain("延迟优先（120 ms）");
+  expect(app.texts()).toContain("稳定优先（250 ms）");
+  expect(app.texts().some((text) => text.includes("120 ms") && text.includes("250 ms"))).toBe(true);
   expect(app.texts().some((text) => text.includes("切换后会自动重启音频引擎立即生效"))).toBe(true);
+  expect(app.texts()).not.toContain("低延迟模式");
+  expect("setLowLatency" in Core).toBe(false);
   expect(app.texts()).toContain("软件更新");
   expect(app.texts()).toContain("打开日志目录");
   expect(app.texts()).toContain("导出日志");
@@ -774,8 +781,14 @@ test("settings screen shows tray, startup, logs, NSH data and update states", as
   expect(app.texts().some((text) => text.includes("旧 Tauri") || text.includes("旧版身份"))).toBe(false);
   expect(app.texts()).not.toContain("导入旧版身份到 NSH");
   const settings = Core.settings();
-  expect(settings.lowLatencySource === "legacy-tauri-import").toBe(false);
+  expect(settings.jitterPriority === "latency" || settings.jitterPriority === "stability").toBe(true);
+  expect(settings.jitterMaxMs === 120 || settings.jitterMaxMs === 250).toBe(true);
+  expect(settings.jitterPrioritySource === "legacy-tauri-import").toBe(false);
   const keys = Object.keys(settings);
+  expect(keys).not.toContain("lowLatency");
+  expect(keys).not.toContain("lowLatencySource");
+  expect(keys).toContain("jitterPriority");
+  expect(keys).toContain("jitterMaxMs");
   expect(keys).not.toContain("legacyDir");
   expect(keys).not.toContain("legacyExists");
   expect(keys).not.toContain("legacyHasSettings");
@@ -806,7 +819,7 @@ test("settings screen shows tray, startup, logs, NSH data and update states", as
   expect(app.texts().some((text) => text.includes("audiolink-nsh-logs-"))).toBe(true);
 });
 
-test("toggling low latency restarts the running core engine and applies the new frame length", async () => {
+test("switching jitter priority restarts the running core engine and applies 120/250 ms cap", async () => {
   const app = await open("./App.tsx", {
     platform: "windows",
     width: 1100,
@@ -815,19 +828,36 @@ test("toggling low latency restarts the running core engine and applies the new 
   });
 
   await waitSnapshot((snapshot) => snapshot.phase === "running");
-  const initial = Core.settings().lowLatency;
-  const expectedFrame = initial ? "20 ms" : "10 ms";
+  const initialPriority = Core.settings().jitterPriority;
+  const initialMax = Core.settings().jitterMaxMs;
+  const target = initialPriority === "latency" ? "stability" : "latency";
+  const targetLabel = target === "stability" ? "稳定优先（250 ms）" : "延迟优先（120 ms）";
+  const targetMax = target === "stability" ? 250 : 120;
+  const targetNotice = target === "stability" ? "稳定优先" : "延迟优先";
   await app.press("text:设置");
   await app.waitFor("text:关闭到托盘");
-  await app.press("text:低延迟模式");
+  // Segmented control exposes accessible radio roles and test IDs.
+  const latencyRadio = app.accessibility("id:jitter-priority-latency");
+  const stabilityRadio = app.accessibility("id:jitter-priority-stability");
+  expect(latencyRadio).not.toBeNull();
+  expect(stabilityRadio).not.toBeNull();
+  expect(latencyRadio!.role).toBe("radio");
+  expect(stabilityRadio!.role).toBe("radio");
+  expect(latencyRadio!.selected).toBe(initialPriority === "latency");
+  expect(stabilityRadio!.selected).toBe(initialPriority === "stability");
+
+  await app.press(`text:${targetLabel}`);
   await waitSnapshot(
     (snapshot) =>
       snapshot.phase === "running" &&
-      snapshot.codecSummary.includes(expectedFrame) &&
-      (snapshot.notice.includes("已生效") || snapshot.notice.includes("已切回标准模式")),
+      snapshot.jitterMaxMs === targetMax &&
+      snapshot.notice.includes(targetNotice),
   );
-  expect(Core.settings().lowLatency).toBe(!initial);
-  expect(Core.snapshot().codecSummary.includes(expectedFrame)).toBe(true);
+  expect(Core.settings().jitterPriority).toBe(target);
+  expect(Core.settings().jitterMaxMs).toBe(targetMax);
+  expect(Core.snapshot().jitterMaxMs).toBe(targetMax);
+  // Switching the jitter cap never changes the always-on 10 ms low-latency profile.
+  expect(Core.snapshot().codecSummary.includes("10 ms")).toBe(true);
   // Wait for the 250 ms UI snapshot poll to leave the disabled restarting state.
   const waitEnabled = async () => {
     const started = Date.now();
@@ -835,21 +865,23 @@ test("toggling low latency restarts the running core engine and applies the new 
       if (!app.texts().some((text) => text.includes("正在重启音频引擎"))) return;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    throw new Error("low latency row stayed in restarting state");
+    throw new Error("jitter priority control stayed in restarting state");
   };
   await waitEnabled();
 
   // Toggle back to leave the local settings unchanged for later runs.
-  await app.press("text:低延迟模式");
-  const restoredFrame = initial ? "10 ms" : "20 ms";
+  const restoreLabel = initialPriority === "stability" ? "稳定优先（250 ms）" : "延迟优先（120 ms）";
+  const restoreNotice = initialPriority === "stability" ? "稳定优先" : "延迟优先";
+  await app.press(`text:${restoreLabel}`);
   await waitSnapshot(
     (snapshot) =>
       snapshot.phase === "running" &&
-      snapshot.codecSummary.includes(restoredFrame) &&
-      (snapshot.notice.includes("已生效") || snapshot.notice.includes("已切回标准模式")),
+      snapshot.jitterMaxMs === initialMax &&
+      snapshot.notice.includes(restoreNotice),
   );
-  expect(Core.settings().lowLatency).toBe(initial);
-  expect(Core.snapshot().codecSummary.includes(restoredFrame)).toBe(true);
+  expect(Core.settings().jitterPriority).toBe(initialPriority);
+  expect(Core.settings().jitterMaxMs).toBe(initialMax);
+  expect(Core.snapshot().codecSummary.includes("10 ms")).toBe(true);
 });
 
 test("settings launch-at-login switch reports the platform error honestly in development", async () => {

@@ -41,9 +41,9 @@ use audiolink_engine::CaptureFactory;
 enum Command {
     /// Arm or disarm broadcast for all connected peers.
     SetBroadcast(bool),
-    /// Persist-backed low-latency switch changed: hot-apply by restarting the
+    /// Persist-backed jitter priority changed: hot-apply by restarting the
     /// engine when it is running (no-op if the value is unchanged).
-    SetLowLatency(bool),
+    SetJitterPriority(settings::JitterPriority),
     /// Connect to a peer address (`ip` or `ip:port`).
     Connect(String),
     /// Disconnect a peer identified by full/short fingerprint.
@@ -265,10 +265,10 @@ fn send_if_alive(command: Command) {
     }
 }
 
-/// Asks the running service to hot-apply the low-latency preference (restart
-/// the engine when needed). Non-blocking; persistence already happened.
-pub fn request_low_latency(enabled: bool) {
-    send_if_alive(Command::SetLowLatency(enabled));
+/// Asks the running service to hot-apply the jitter priority preference
+/// (restart the engine when needed). Non-blocking; persistence already happened.
+pub fn request_jitter_priority(priority: settings::JitterPriority) {
+    send_if_alive(Command::SetJitterPriority(priority));
 }
 
 /// Sends a command to the service thread, starting it if needed.
@@ -392,12 +392,9 @@ fn resolve_data_dir() -> PathBuf {
     crate::paths::core_data_dir()
 }
 
-fn codec_config(low_latency: bool) -> CodecConfig {
-    if low_latency {
-        CodecConfig::m1_low_delay_tight()
-    } else {
-        CodecConfig::m1_default()
-    }
+/// The low-latency switch was removed: NSH always runs the 10 ms Opus profile.
+fn codec_config() -> CodecConfig {
+    CodecConfig::m1_low_delay_tight()
 }
 
 /// Node display name from the machine name (override: `AUDIOLINK_NSH_NODE_NAME`).
@@ -516,10 +513,11 @@ async fn start_loopback_task(
     meter: Arc<AudioMeter>,
     label: SharedText,
     node_name: String,
+    jitter_max_ms: u32,
 ) -> Result<LoopbackRun, String> {
     #[cfg(not(windows))]
     {
-        let _ = (main_engine, main_id, data_dir, meter, label, node_name);
+        let _ = (main_engine, main_id, data_dir, meter, label, node_name, jitter_max_ms);
         return Err("本机回环使用 WASAPI 采集/播放，仅在 Windows 上可用".into());
     }
     #[cfg(windows)]
@@ -528,7 +526,8 @@ async fn start_loopback_task(
         std::fs::create_dir_all(&dir).map_err(|error| format!("创建回环身份目录失败：{error}"))?;
         let mut config = EngineConfig::new(format!("{node_name} · 回环"), dir);
         config.listen = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-        config.codec = CodecConfig::m1_default();
+        config.codec = codec_config();
+        config.jitter_max_ms = jitter_max_ms;
         // 2% attenuation on the loopback peer's sink avoids runaway acoustic
         // feedback while keeping the render path real WASAPI.
         config.playout = playout_factory_windows(meter, label, 0.02);
@@ -559,23 +558,27 @@ async fn start_loopback_task(
     }
 }
 
-/// Pure decision for a low-latency preference update (unit-testable without
-/// an engine): unchanged values are ignored; a changed value is only persisted
-/// when no engine runs, otherwise it triggers an engine restart.
+/// Pure decision for a jitter priority update (unit-testable without an engine):
+/// unchanged values are ignored; a changed value is only persisted when no
+/// engine runs, otherwise it triggers an engine restart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LowLatencyAction {
+enum JitterPriorityAction {
     Unchanged,
     SaveOnly,
     RestartEngine,
 }
 
-fn low_latency_action(current: bool, requested: bool, engine_running: bool) -> LowLatencyAction {
+fn jitter_priority_action(
+    current: settings::JitterPriority,
+    requested: settings::JitterPriority,
+    engine_running: bool,
+) -> JitterPriorityAction {
     if current == requested {
-        LowLatencyAction::Unchanged
+        JitterPriorityAction::Unchanged
     } else if engine_running {
-        LowLatencyAction::RestartEngine
+        JitterPriorityAction::RestartEngine
     } else {
-        LowLatencyAction::SaveOnly
+        JitterPriorityAction::SaveOnly
     }
 }
 
@@ -584,12 +587,12 @@ struct Service {
     data_dir: PathBuf,
     node_name: String,
     requested_port: u16,
-    low_latency: bool,
+    jitter_priority: settings::JitterPriority,
     codec_summary: String,
     /// Invalidates in-flight async results when the engine is restarted.
     engine_generation: u64,
     /// True while the engine is being torn down and recreated for a
-    /// low-latency switch; snapshots report phase `restarting`.
+    /// jitter priority switch; snapshots report phase `restarting`.
     restarting: bool,
     engine: Option<Arc<Engine>>,
     browser: Option<Browser>,
@@ -632,14 +635,14 @@ impl Service {
             });
         let data_dir = resolve_data_dir();
         let effective = settings::effective_settings(&data_dir);
-        let low_latency = effective.low_latency;
+        let jitter_priority = effective.jitter_priority;
         Self {
             snapshot,
             data_dir,
             node_name: resolve_node_name(),
             requested_port: resolve_listen_port(),
-            low_latency,
-            codec_summary: format_codec_summary(&codec_config(low_latency)),
+            jitter_priority,
+            codec_summary: format_codec_summary(&codec_config()),
             engine_generation: 0,
             restarting: false,
             engine: None,
@@ -676,10 +679,11 @@ impl Service {
         rollog::info(
             "service",
             &format!(
-                "starting engine: node={:?} data_dir={} low_latency={} codec={:?} requested_port={}",
+                "starting engine: node={:?} data_dir={} jitter_priority={} jitter_max_ms={} codec={:?} requested_port={}",
                 self.node_name,
                 self.data_dir.display(),
-                self.low_latency,
+                self.jitter_priority.as_str(),
+                self.jitter_priority.jitter_max_ms(),
                 self.codec_summary,
                 self.requested_port
             ),
@@ -707,7 +711,8 @@ impl Service {
         for (index, port) in ports.iter().enumerate() {
             let mut config = EngineConfig::new(self.node_name.clone(), identity_dir.clone());
             config.listen = SocketAddr::from((Ipv4Addr::UNSPECIFIED, *port));
-            config.codec = codec_config(self.low_latency);
+            config.codec = codec_config();
+            config.jitter_max_ms = self.jitter_priority.jitter_max_ms();
             config.capture = capture.clone();
             config.playout = playout.clone();
             match Engine::start(config).await {
@@ -792,7 +797,7 @@ impl Service {
                 self.send_failed.clear();
                 self.last_error.clear();
             }
-            Command::SetLowLatency(_) => {}
+            Command::SetJitterPriority(_) => {}
             Command::Connect(text) => {
                 let addr = match parse_connect_addr(&text) {
                     Ok(addr) => addr,
@@ -893,10 +898,19 @@ impl Service {
         }
         let node_name = self.node_name.clone();
         let main_id = engine.info().id;
+        let jitter_max_ms = self.jitter_priority.jitter_max_ms();
         let generation = self.engine_generation;
         tokio::spawn(async move {
-            let result =
-                start_loopback_task(engine, main_id, data_dir, meter, label, node_name).await;
+            let result = start_loopback_task(
+                engine,
+                main_id,
+                data_dir,
+                meter,
+                label,
+                node_name,
+                jitter_max_ms,
+            )
+            .await;
             let _ = tx.send(Internal::LoopbackStarted { generation, result });
         });
     }
@@ -1151,43 +1165,57 @@ impl Service {
         }
     }
 
-    /// Applies a changed low-latency preference: persists were already written
-    /// by `Core.set_low_latency`; this either saves the value for the next
-    /// start (engine not running) or gracefully stops the old engine and starts
-    /// a new one with the new codec configuration.
-    async fn apply_low_latency(&mut self, enabled: bool) {
-        match low_latency_action(self.low_latency, enabled, self.engine.is_some()) {
-            LowLatencyAction::Unchanged => {
-                rollog::info(
-                    "settings",
-                    &format!("low latency unchanged at {enabled}; no engine restart"),
-                );
-                return;
-            }
-            LowLatencyAction::SaveOnly => {
-                self.low_latency = enabled;
-                self.codec_summary = format_codec_summary(&codec_config(enabled));
-                self.last_error.clear();
-                self.notice = "低延迟设置已保存；音频引擎未运行，下次启动生效".into();
+    /// Applies a changed jitter priority preference: persists were already
+    /// written by `Core.set_jitter_priority`; this either saves the value for
+    /// the next start (engine not running) or gracefully stops the old engine
+    /// and starts a new one with the new receive jitter cap (120 / 250 ms).
+    async fn apply_jitter_priority(&mut self, priority: settings::JitterPriority) {
+        match jitter_priority_action(
+            self.jitter_priority,
+            priority,
+            self.engine.is_some(),
+        ) {
+            JitterPriorityAction::Unchanged => {
                 rollog::info(
                     "settings",
                     &format!(
-                        "low latency set to {enabled}; engine not running, applied on next start"
+                        "jitter priority unchanged at {} ({} ms); no engine restart",
+                        priority.as_str(),
+                        priority.jitter_max_ms()
                     ),
                 );
                 return;
             }
-            LowLatencyAction::RestartEngine => {}
+            JitterPriorityAction::SaveOnly => {
+                self.jitter_priority = priority;
+                self.codec_summary = format_codec_summary(&codec_config());
+                self.last_error.clear();
+                self.notice = "延迟/稳定优先设置已保存；音频引擎未运行，下次启动生效".into();
+                rollog::info(
+                    "settings",
+                    &format!(
+                        "jitter priority set to {} ({} ms); engine not running, applied on next start",
+                        priority.as_str(),
+                        priority.jitter_max_ms()
+                    ),
+                );
+                return;
+            }
+            JitterPriorityAction::RestartEngine => {}
         }
-        self.low_latency = enabled;
-        self.codec_summary = format_codec_summary(&codec_config(enabled));
+        self.jitter_priority = priority;
+        self.codec_summary = format_codec_summary(&codec_config());
         rollog::info(
             "settings",
-            &format!("low latency set to {enabled}; restarting engine"),
+            &format!(
+                "jitter priority set to {} ({} ms); restarting engine",
+                priority.as_str(),
+                priority.jitter_max_ms()
+            ),
         );
         self.restarting = true;
         self.last_error.clear();
-        self.notice = "正在重启音频引擎以应用低延迟设置…".into();
+        self.notice = "正在重启音频引擎以应用延迟/稳定优先设置…".into();
         // Publish the restarting phase/notice before awaiting shutdown so the
         // UI never blocks and can show progress.
         self.refresh_snapshot();
@@ -1203,32 +1231,40 @@ impl Service {
             self.last_error.clear();
             append_notice(
                 &mut self.notice,
-                if enabled {
-                    "低延迟模式已生效：音频引擎已用 10 ms 帧重启；原有连接与音频流已中断，请重新连接"
-                        .into()
-                } else {
-                    "已切回标准模式：音频引擎已用 20 ms 帧重启；原有连接与音频流已中断，请重新连接"
-                        .into()
+                match priority {
+                    settings::JitterPriority::Latency => {
+                        "已切换为延迟优先：抖动上限 120 ms；音频引擎已重启，原有连接与音频流已中断，请重新连接"
+                            .into()
+                    }
+                    settings::JitterPriority::Stability => {
+                        "已切换为稳定优先：抖动上限 250 ms；音频引擎已重启，原有连接与音频流已中断，请重新连接"
+                            .into()
+                    }
                 },
             );
             rollog::info(
                 "settings",
                 &format!(
-                    "engine restarted with low_latency={enabled} codec={:?}",
+                    "engine restarted with jitter_priority={} jitter_max_ms={} codec={:?}",
+                    priority.as_str(),
+                    priority.jitter_max_ms(),
                     self.codec_summary
                 ),
             );
         } else {
             let error = self.last_error.clone();
             self.last_error = if error.is_empty() {
-                "低延迟重启失败：引擎未能重新启动".into()
+                "延迟/稳定优先重启失败：引擎未能重新启动".into()
             } else {
-                format!("低延迟重启失败：{error}")
+                format!("延迟/稳定优先重启失败：{error}")
             };
             self.notice = "音频引擎重启失败；请检查错误信息后重试".into();
             rollog::error(
                 "settings",
-                &format!("engine restart for low latency failed: {}", self.last_error),
+                &format!(
+                    "engine restart for jitter priority failed: {}",
+                    self.last_error
+                ),
             );
         }
     }
@@ -1273,6 +1309,7 @@ impl Service {
             .into(),
             node_name: self.node_name.clone(),
             codec_summary: self.codec_summary.clone(),
+            jitter_max_ms: self.jitter_priority.jitter_max_ms(),
             capture_backend: if cfg!(windows) {
                 "wasapi-loopback".into()
             } else {
@@ -1691,8 +1728,8 @@ async fn run_service(
                         });
                         break;
                     }
-                    Some(Command::SetLowLatency(enabled)) => {
-                        service.apply_low_latency(enabled).await;
+                    Some(Command::SetJitterPriority(priority)) => {
+                        service.apply_jitter_priority(priority).await;
                     }
                     Some(command) => service.handle_command(command, &internal_tx),
                     None => break,
@@ -1745,46 +1782,43 @@ mod tests {
 
     #[test]
     fn codec_summary_uses_real_config_values() {
-        let default = CodecConfig::m1_default();
+        let always_low_delay = codec_config();
+        assert_eq!(always_low_delay.frame_ms, 10);
         assert_eq!(
-            format_codec_summary(&default),
-            "48 kHz · 2 ch · Opus 160 kbps · 20 ms"
-        );
-        let low_delay = CodecConfig::m1_low_delay_tight();
-        assert_eq!(
-            format_codec_summary(&low_delay),
+            format_codec_summary(&always_low_delay),
             "48 kHz · 2 ch · Opus 160 kbps · 10 ms"
         );
     }
 
     #[test]
-    fn low_latency_action_matrix() {
+    fn jitter_priority_action_matrix() {
+        use settings::JitterPriority::{Latency, Stability};
         // Same value never restarts, whether the engine is running or not.
         assert_eq!(
-            low_latency_action(false, false, true),
-            LowLatencyAction::Unchanged
+            jitter_priority_action(Latency, Latency, true),
+            JitterPriorityAction::Unchanged
         );
         assert_eq!(
-            low_latency_action(true, true, false),
-            LowLatencyAction::Unchanged
+            jitter_priority_action(Stability, Stability, false),
+            JitterPriorityAction::Unchanged
         );
         // Changed while the engine is stopped is saved for the next start.
         assert_eq!(
-            low_latency_action(false, true, false),
-            LowLatencyAction::SaveOnly
+            jitter_priority_action(Latency, Stability, false),
+            JitterPriorityAction::SaveOnly
         );
         assert_eq!(
-            low_latency_action(true, false, false),
-            LowLatencyAction::SaveOnly
+            jitter_priority_action(Stability, Latency, false),
+            JitterPriorityAction::SaveOnly
         );
         // Changed while the engine runs triggers the hot restart path.
         assert_eq!(
-            low_latency_action(false, true, true),
-            LowLatencyAction::RestartEngine
+            jitter_priority_action(Latency, Stability, true),
+            JitterPriorityAction::RestartEngine
         );
         assert_eq!(
-            low_latency_action(true, false, true),
-            LowLatencyAction::RestartEngine
+            jitter_priority_action(Stability, Latency, true),
+            JitterPriorityAction::RestartEngine
         );
     }
 

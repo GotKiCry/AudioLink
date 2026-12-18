@@ -38,7 +38,7 @@ object NshHostProtocol {
     const val CMD_PEER_DISCONNECT = "peer.disconnect"
     const val CMD_PEER_SET_GAIN = "peer.setGain"
     const val CMD_PEER_TOGGLE_MUTE = "peer.toggleMute"
-    const val CMD_SETTINGS_SET_LOW_LATENCY = "settings.setLowLatency"
+    const val CMD_SETTINGS_SET_JITTER_PRIORITY = "settings.setJitterPriority"
     const val CMD_UPDATE_CHECK = "update.check"
     const val CMD_UPDATE_DOWNLOAD = "update.download"
     const val CMD_UPDATE_INSTALL = "update.install"
@@ -49,7 +49,7 @@ object NshHostProtocol {
 
     data class HostNotice(val code: String, val message: String = "")
 
-    data class SettingsSnapshot(val lowLatencyEnabled: Boolean)
+    data class SettingsSnapshot(val jitterPriority: String)
 
     data class UpdateSnapshot(
         val state: String,
@@ -200,10 +200,15 @@ object NshHostProtocol {
                 )
             }
 
-            CMD_SETTINGS_SET_LOW_LATENCY -> {
-                val enabled = map["enabled"] as? Boolean
-                    ?: return CommandParse.Invalid("E_INVALID_ARGS", "settings.setLowLatency requires enabled")
-                CommandParse.Valid(name, mapOf("enabled" to enabled))
+            CMD_SETTINGS_SET_JITTER_PRIORITY -> {
+                val priority = (map["priority"] as? String)?.trim().orEmpty()
+                if (priority !in JITTER_PRIORITIES) {
+                    return CommandParse.Invalid(
+                        "E_INVALID_ARGS",
+                        "settings.setJitterPriority priority must be one of ${JITTER_PRIORITIES.joinToString("/")}",
+                    )
+                }
+                CommandParse.Valid(name, mapOf("priority" to priority))
             }
 
             else -> CommandParse.Invalid("E_UNKNOWN_CMD", "unknown command: $name")
@@ -211,6 +216,7 @@ object NshHostProtocol {
     }
 
     private val CAPTURE_SOURCES = setOf("off", "microphone", "systemLoopback")
+    private val JITTER_PRIORITIES = setOf("latency", "stability")
 
     // ---- state snapshot -----------------------------------------------------
 
@@ -334,7 +340,7 @@ object NshHostProtocol {
                 "scanning" to inputs.discovery.scanning,
             ),
             "settings" to linkedMapOf(
-                "lowLatencyEnabled" to inputs.settings.lowLatencyEnabled,
+                "jitterPriority" to inputs.settings.jitterPriority,
             ),
             "update" to linkedMapOf(
                 "state" to inputs.update.state,

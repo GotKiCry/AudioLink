@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
+use audiolink_engine::{DEFAULT_JITTER_MAX_MS, STABLE_JITTER_MAX_MS};
 use audiolink_identity::{CERT_FILE_NAME, KEY_FILE_NAME, NodeIdentity};
 use serde::{Deserialize, Serialize};
 
@@ -20,17 +21,54 @@ use crate::paths;
 pub const DEFAULT_UPDATE_FEED_URL: &str =
     "https://github.com/GotKiCry/AudioLink/releases/download/nsh-updates/latest.json";
 
+/// 延迟优先 / 稳定优先：只调整接收端抖动上限（ms）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JitterPriority {
+    /// 延迟优先（默认）：保持 120 ms 上限。
+    Latency,
+    /// 稳定优先：提高到 250 ms 上限（覆盖实测 218 ms 到达停顿峰值）。
+    Stability,
+}
+
+impl JitterPriority {
+    pub const DEFAULT: Self = Self::Latency;
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Latency => "latency",
+            Self::Stability => "stability",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "latency" => Some(Self::Latency),
+            "stability" => Some(Self::Stability),
+            _ => None,
+        }
+    }
+
+    pub const fn jitter_max_ms(self) -> u32 {
+        match self {
+            Self::Latency => DEFAULT_JITTER_MAX_MS,
+            Self::Stability => STABLE_JITTER_MAX_MS,
+        }
+    }
+}
+
+/// 持久化设置文件。旧的 `lowLatency` 字段有意不在此结构中：
+/// serde 会忽略未知字段，即旧开关配置直接被忽略（不迁移）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NshSettings {
     #[serde(default)]
-    pub low_latency: bool,
+    pub jitter_priority: Option<String>,
 }
 
-/// Low-latency setting plus where the effective value came from.
+/// Effective jitter priority plus where the value came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EffectiveSettings {
-    pub low_latency: bool,
+    pub jitter_priority: JitterPriority,
     pub source: &'static str,
 }
 
@@ -43,22 +81,26 @@ pub fn read_nsh_settings(core_dir: &Path) -> Option<NshSettings> {
     serde_json::from_slice::<NshSettings>(&bytes).ok()
 }
 
-/// Resolves the low-latency preference from NSH's own settings file only.
+/// Resolves the jitter priority from NSH's own settings file only.
+/// Missing / unreadable / unknown values fall back to latency priority.
 pub fn effective_settings(core_dir: &Path) -> EffectiveSettings {
-    if let Some(settings) = read_nsh_settings(core_dir) {
+    if let Some(parsed) = read_nsh_settings(core_dir)
+        .and_then(|settings| settings.jitter_priority)
+        .and_then(|raw| JitterPriority::parse(&raw))
+    {
         return EffectiveSettings {
-            low_latency: settings.low_latency,
+            jitter_priority: parsed,
             source: "nsh-settings",
         };
     }
     EffectiveSettings {
-        low_latency: false,
+        jitter_priority: JitterPriority::DEFAULT,
         source: "default",
     }
 }
 
-/// Persists the low-latency preference into the NSH settings file.
-pub fn set_low_latency(core_dir: &Path, enabled: bool) -> Result<(), String> {
+/// Persists the jitter priority into the NSH settings file, preserving other keys.
+pub fn set_jitter_priority(core_dir: &Path, priority: JitterPriority) -> Result<(), String> {
     std::fs::create_dir_all(core_dir).map_err(|error| format!("创建设置目录失败：{error}"))?;
     let mut value = std::fs::read(settings_path(core_dir))
         .ok()
@@ -66,7 +108,10 @@ pub fn set_low_latency(core_dir: &Path, enabled: bool) -> Result<(), String> {
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}));
     if let Some(object) = value.as_object_mut() {
-        object.insert("lowLatency".into(), serde_json::Value::Bool(enabled));
+        object.insert(
+            "jitterPriority".into(),
+            serde_json::Value::String(priority.as_str().into()),
+        );
     }
     let bytes =
         serde_json::to_vec_pretty(&value).map_err(|error| format!("序列化设置失败：{error}"))?;
@@ -169,8 +214,9 @@ pub fn settings_snapshot() -> SettingsSnapshot {
         nsh_log_file: paths::nsh_log_file()
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default(),
-        low_latency: effective.low_latency,
-        low_latency_source: effective.source.to_string(),
+        jitter_priority: effective.jitter_priority.as_str().to_string(),
+        jitter_priority_source: effective.source.to_string(),
+        jitter_max_ms: effective.jitter_priority.jitter_max_ms(),
         identity_present,
         identity_id_short: identity_fingerprint(&nsh_identity).unwrap_or_default(),
         update_feed_url: feed_url,
@@ -195,20 +241,39 @@ mod tests {
     }
 
     #[test]
-    fn settings_roundtrip_preserves_unknown_keys() {
+    fn priority_values_map_to_expected_caps() {
+        assert_eq!(JitterPriority::DEFAULT, JitterPriority::Latency);
+        assert_eq!(JitterPriority::parse("latency"), Some(JitterPriority::Latency));
+        assert_eq!(
+            JitterPriority::parse("stability"),
+            Some(JitterPriority::Stability)
+        );
+        assert_eq!(JitterPriority::parse("stable"), None);
+        assert_eq!(JitterPriority::Latency.jitter_max_ms(), 120);
+        assert_eq!(JitterPriority::Stability.jitter_max_ms(), 250);
+    }
+
+    #[test]
+    fn settings_roundtrip_preserves_unknown_keys_and_ignores_legacy_low_latency() {
         let dir = temp_dir("roundtrip");
-        std::fs::write(settings_path(&dir), br#"{"other":1,"lowLatency":false}"#).unwrap();
-        assert!(!effective_settings(&dir).low_latency);
-        assert_eq!(effective_settings(&dir).source, "nsh-settings");
-        set_low_latency(&dir, true).unwrap();
+        // 旧配置只有 lowLatency：读取时必须忽略，回落到延迟优先默认。
+        std::fs::write(settings_path(&dir), br#"{"other":1,"lowLatency":true}"#).unwrap();
+        let before = effective_settings(&dir);
+        assert_eq!(before.jitter_priority, JitterPriority::Latency);
+        assert_eq!(before.source, "default");
+
+        set_jitter_priority(&dir, JitterPriority::Stability).unwrap();
         // Writing again over the existing file must work on Windows too.
-        set_low_latency(&dir, false).unwrap();
-        set_low_latency(&dir, true).unwrap();
+        set_jitter_priority(&dir, JitterPriority::Latency).unwrap();
+        set_jitter_priority(&dir, JitterPriority::Stability).unwrap();
         let parsed: serde_json::Value =
             serde_json::from_slice(&std::fs::read(settings_path(&dir)).unwrap()).unwrap();
-        assert_eq!(parsed["lowLatency"], true);
+        assert_eq!(parsed["jitterPriority"], "stability");
         assert_eq!(parsed["other"], 1);
-        assert!(effective_settings(&dir).low_latency);
+        let after = effective_settings(&dir);
+        assert_eq!(after.jitter_priority, JitterPriority::Stability);
+        assert_eq!(after.source, "nsh-settings");
+        assert_eq!(after.jitter_priority.jitter_max_ms(), 250);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -219,18 +284,18 @@ mod tests {
         let classic = root.join("com.gotkicry.audiolink");
         std::fs::create_dir_all(&classic).unwrap();
         // A classic Tauri settings file next to the NSH directory must never
-        // seed the NSH low-latency setting.
+        // seed the NSH jitter priority setting.
         std::fs::write(
             classic.join("settings.json"),
-            br#"{"locale":"zh-CN","lowLatency":true,"auto_broadcast":true}"#,
+            br#"{"locale":"zh-CN","lowLatency":true,"jitterPriority":"stability"}"#,
         )
         .unwrap();
         let defaults = effective_settings(&core);
-        assert!(!defaults.low_latency);
+        assert_eq!(defaults.jitter_priority, JitterPriority::Latency);
         assert_eq!(defaults.source, "default");
         assert_eq!(settings_path(&core), core.join("settings.json"));
 
-        set_low_latency(&core, true).unwrap();
+        set_jitter_priority(&core, JitterPriority::Stability).unwrap();
         assert_eq!(
             settings_path(&core),
             root.join("com.gotkicry.audiolink.nsh")
@@ -239,7 +304,7 @@ mod tests {
         );
         assert!(settings_path(&core).is_file());
         let after = effective_settings(&core);
-        assert!(after.low_latency);
+        assert_eq!(after.jitter_priority, JitterPriority::Stability);
         assert_eq!(after.source, "nsh-settings");
         assert!(
             std::fs::read_to_string(classic.join("settings.json"))
@@ -250,15 +315,19 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_nsh_settings_fall_back_to_default() {
+    fn corrupt_or_unknown_nsh_settings_fall_back_to_latency_priority() {
         let dir = temp_dir("broken");
+        std::fs::write(settings_path(&dir), br#"{"jitterPriority":"stable"}"#).unwrap();
+        let unknown = effective_settings(&dir);
+        assert_eq!(unknown.jitter_priority, JitterPriority::Latency);
+        assert_eq!(unknown.source, "default");
         std::fs::write(settings_path(&dir), br#"{"lowLatency":"yes"}"#).unwrap();
         let broken = effective_settings(&dir);
-        assert!(!broken.low_latency);
+        assert_eq!(broken.jitter_priority, JitterPriority::Latency);
         assert_eq!(broken.source, "default");
         std::fs::write(settings_path(&dir), b"not json").unwrap();
         let unreadable = effective_settings(&dir);
-        assert!(!unreadable.low_latency);
+        assert_eq!(unreadable.jitter_priority, JitterPriority::Latency);
         assert_eq!(unreadable.source, "default");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -101,7 +101,7 @@ class LowLatencyPlayer(
          *
          * 为什么不放进 `DEFAULT_QUEUE_TARGET_FRAMES` 里做条件：那是**编译期常量**，
          * 档位是**运行期**的用户设置，两者不能互相赋值。档位 → 水位的映射由
-         * `service/LowLatencyDefaults.queueTargetFor` 负责（那边有单测钉住）。
+         * `service/LowLatencyDefaults` 负责（那边有单测钉住）。
          */
         const val LOW_LATENCY_QUEUE_TARGET_FRAMES = 960
 

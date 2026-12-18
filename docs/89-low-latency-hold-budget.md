@@ -119,3 +119,5 @@ jitter > frame                 → max(40 ms 中档, ceil((jitter + frame) / fra
 - **声学延迟与真实掩盖时长未验**：`docs/88` 所述声学测量边界仍成立；本轮只验证内核写出的掩盖拍数上界，未做听感/声学 P50/P95 及真实可听掩盖时长测量。
 - **150–200 ms 扩容与自动切 20 ms 未做**（owner 暂缓）。
 - `queue_reject_burst` 既有负载敏感 flaky 与 `tone_to_silence` 偶发 1 拍欠载未解决（基线对照见上）；未通过修改阈值掩盖。
+
+> 后续（2026-12-18）：抖动上限改为可配置（延迟优先 120 ms / 稳定优先 250 ms），低延迟开关移除，见 [docs/90](90-jitter-priority.md)。

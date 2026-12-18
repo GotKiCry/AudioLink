@@ -21,7 +21,7 @@ export const Commands = {
   peerDisconnect: "peer.disconnect",
   peerSetGain: "peer.setGain",
   peerToggleMute: "peer.toggleMute",
-  settingsSetLowLatency: "settings.setLowLatency",
+  settingsSetJitterPriority: "settings.setJitterPriority",
   updateCheck: "update.check",
   updateDownload: "update.download",
   updateInstall: "update.install",
@@ -165,7 +165,7 @@ export interface HostSnapshot {
   sender: SenderState;
   telemetry: TelemetryState;
   discovery: DiscoveryState;
-  settings: { lowLatencyEnabled: boolean };
+  settings: { jitterPriority: "latency" | "stability" };
   update: UpdateState;
   hostNotice: { code: string; message: string };
 }

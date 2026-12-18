@@ -1934,19 +1934,13 @@ data class EngineStartConfig (
      */
     var `capabilities`: kotlin.UInt = 0u, 
     /**
-     * 低延迟档开关：`true` = 10 ms Opus 帧 + 10 ms 播放水位；`false`（缺省）= 标准档 20 ms 帧。
+     * 接收端自适应抖动上限（ms）：`120` = 延迟优先（缺省），`250` = 稳定优先。
      *
-     * 这是**发送方向**的档位：本机推流时用它编码，`OPEN_STREAM.codec_prefs` 里报出的也是它。
-     *
-     * **接收方向不再要求同档**：内核已实现帧长联动 —— 接收端在开流期读
-     * `OPEN_STREAM.codec_prefs` 里第一个 `Opus` 项的帧长并跟随它解码（协商结果见
-     * [`PeerView::negotiated_frame_ms`]）。所以两端档位不同也能正常工作，
-     * 这个开关现在只决定「本机作为发送端时用什么帧长」。
-     *
-     * 为什么带 `uniffi(default = false)`：UniFFI 的 record 没有「Kotlin data class 默认参数」
-     * 那一层，标了默认值才能让不传这个字段的老调用点继续落在标准档 —— 也就是「加字段之前的行为不变」。
+     * 只调整接收侧抖动深度上限（队列容量 / 掩盖上限 / 重排 target 随同一配置派生），
+     * 不改变 10 ms 发送帧长。合法范围 `60..=500`，越界由内核 `Engine::start` 拒绝。
+     * 标 `uniffi(default = 120)` 让不传字段的旧调用点保持延迟优先行为。
      */
-    var `lowLatency`: kotlin.Boolean = false
+    var `jitterMaxMs`: kotlin.UInt = 120u
 ) {
     
     companion object
@@ -1962,7 +1956,7 @@ public object FfiConverterTypeEngineStartConfig: FfiConverterRustBuffer<EngineSt
             FfiConverterString.read(buf),
             FfiConverterUShort.read(buf),
             FfiConverterUInt.read(buf),
-            FfiConverterBoolean.read(buf),
+            FfiConverterUInt.read(buf),
         )
     }
 
@@ -1971,7 +1965,7 @@ public object FfiConverterTypeEngineStartConfig: FfiConverterRustBuffer<EngineSt
             FfiConverterString.allocationSize(value.`dataDir`) +
             FfiConverterUShort.allocationSize(value.`listenPort`) +
             FfiConverterUInt.allocationSize(value.`capabilities`) +
-            FfiConverterBoolean.allocationSize(value.`lowLatency`)
+            FfiConverterUInt.allocationSize(value.`jitterMaxMs`)
     )
 
     override fun write(value: EngineStartConfig, buf: ByteBuffer) {
@@ -1979,7 +1973,7 @@ public object FfiConverterTypeEngineStartConfig: FfiConverterRustBuffer<EngineSt
             FfiConverterString.write(value.`dataDir`, buf)
             FfiConverterUShort.write(value.`listenPort`, buf)
             FfiConverterUInt.write(value.`capabilities`, buf)
-            FfiConverterBoolean.write(value.`lowLatency`, buf)
+            FfiConverterUInt.write(value.`jitterMaxMs`, buf)
     }
 }
 

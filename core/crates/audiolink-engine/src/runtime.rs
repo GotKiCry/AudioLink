@@ -80,8 +80,8 @@ use crate::payload::{
 };
 use crate::runtime::backlog::{BacklogAction, PlayoutBacklog};
 use crate::runtime::jitter::{
-    AdaptiveJitterDepth, ArrivalPeakWindow, EncodedAudioPacket, INITIAL_TARGET_MS, MAX_TARGET_MS,
-    MIN_TARGET_MS, PacketReorderBuffer, PlayoutDepthAction, PlayoutDepthState, ReorderBatch,
+    AdaptiveJitterDepth, ArrivalPeakWindow, EncodedAudioPacket, INITIAL_TARGET_MS, MIN_TARGET_MS,
+    PacketReorderBuffer, PlayoutDepthAction, PlayoutDepthState, ReorderBatch,
     conceal_ceiling_frames, frames_for_ms, playback_queue_frames, publish_target,
     rescale_depth_frames, rise_target_for_measured_gap,
 };
@@ -104,7 +104,8 @@ pub type CaptureFactory =
 pub type PlayoutFactory =
     Arc<dyn Fn() -> Result<Box<dyn PlayoutSink>, AudioError> + Send + Sync + 'static>;
 
-// 播放队列容量由 `playback_queue_frames` 按帧长换算（300 ms 墙钟口径，下限 16 帧）。
+// 播放队列容量由 `playback_queue_frames` 按帧长与抖动上限换算
+// （延迟优先 120 ms 档 = 300 ms 墙钟口径，下限 16 帧；稳定优先 250 ms 档 = 430 ms）。
 // 满了拒收新帧并标记缺口（播放端跳队头恢复，见 docs/75）—— 与「宁可丢一帧，也不延迟出声」
 // 同一条原则（§7 第 1 条）。批式到达为什么不撞顶：见 `tests/engine/queue_reject_burst.rs`。
 
@@ -125,6 +126,15 @@ const LOCAL_GAIN_DEFAULT_X1000: u32 = 1_000;
 
 /// 编码帧队列深度（帧数）。采集线程比网络快时，满队列意味着积压 —— 丢最旧而不是阻塞采集。
 const ENCODE_QUEUE_FRAMES: usize = 8;
+
+/// 接收抖动上限的默认值（ms）：「延迟优先」档（[`EngineConfig::jitter_max_ms`]）。
+pub const DEFAULT_JITTER_MAX_MS: u32 = 120;
+/// 接收抖动上限的「稳定优先」值（ms）：覆盖实测 218 ms 到达停顿峰值并留余量。
+pub const STABLE_JITTER_MAX_MS: u32 = 250;
+/// [`EngineConfig::jitter_max_ms`] 允许的下限（ms）。
+pub const MIN_JITTER_MAX_MS: u32 = 60;
+/// [`EngineConfig::jitter_max_ms`] 允许的上限（ms）。
+pub const MAX_JITTER_MAX_MS: u32 = 500;
 
 /// §5 握手的**非配对阶段**死线：10 s（[`EngineConfig::handshake_timeout`] 的默认值）。
 ///
@@ -207,6 +217,12 @@ pub struct EngineConfig {
     pub listen: std::net::SocketAddr,
     /// 编码参数（默认 20 ms / 160 kbps / VBR / 48 kHz）。
     pub codec: CodecConfig,
+    /// 接收端自适应抖动上限（ms）；默认 [`DEFAULT_JITTER_MAX_MS`]（120 ms = 延迟优先），
+    /// 稳定优先传 [`STABLE_JITTER_MAX_MS`]（250 ms）。合法范围 [`MIN_JITTER_MAX_MS`]..=[`MAX_JITTER_MAX_MS`]。
+    ///
+    /// 它只控制接收侧抖动深度上限（以及随之派生的队列容量 / 掩盖上限 / 重排 target），
+    /// 不改变编码帧长或发送节奏。
+    pub jitter_max_ms: u32,
     /// 采集源工厂；纯接收端为 `None`。
     pub capture: Option<CaptureFactory>,
     /// 播放输出工厂；纯发送端为 `None`。
@@ -261,6 +277,7 @@ impl EngineConfig {
             identity_dir: dir,
             listen: std::net::SocketAddr::from(([0, 0, 0, 0], DEFAULT_QUIC_PORT)),
             codec: CodecConfig::m1_default(),
+            jitter_max_ms: DEFAULT_JITTER_MAX_MS,
             capture: None,
             playout: None,
             measurement: None,
@@ -291,6 +308,13 @@ impl EngineConfig {
     #[must_use]
     pub const fn with_codec(mut self, codec: CodecConfig) -> Self {
         self.codec = codec;
+        self
+    }
+
+    /// 覆盖接收端抖动上限（见 [`EngineConfig::jitter_max_ms`]）。
+    #[must_use]
+    pub const fn with_jitter_max_ms(mut self, jitter_max_ms: u32) -> Self {
+        self.jitter_max_ms = jitter_max_ms;
         self
     }
 
@@ -786,6 +810,12 @@ impl Engine {
     /// **不**自动开始监听 —— 调用方需显式 [`Engine::spawn_accept_loop`]。
     /// 让「谁在听」这件事在代码里可见，而不是藏在 `start` 的副作用里。
     pub async fn start(config: EngineConfig) -> Result<Arc<Self>, AudioLinkError> {
+        if !(MIN_JITTER_MAX_MS..=MAX_JITTER_MAX_MS).contains(&config.jitter_max_ms) {
+            return Err(AudioLinkError::bad_request_owned(format!(
+                "jitter_max_ms {} is outside {}..={}",
+                config.jitter_max_ms, MIN_JITTER_MAX_MS, MAX_JITTER_MAX_MS
+            )));
+        }
         let identity = NodeIdentity::load_or_create(&config.identity_dir, &config.node_name)
             .map_err(|e| identity_error(&e))?;
 
@@ -2016,7 +2046,8 @@ async fn run_session(
     // 从零重建；重排窗口重建后序号游标退回「下一包即基准」，与中途换档的语义一致（见
     // `PacketReorderBuffer::new` 的文档）。重建点见 `negotiate_stream_frame_ms`。
     // 初始按本地档建；`OPEN_STREAM` 协商后整体重建（理由见上面时序取舍那段）。
-    let mut rx_state = match StreamRxState::new(codec, codec.frame_ms) {
+    let jitter_max_ms = u64::from(inner.config.jitter_max_ms);
+    let mut rx_state = match StreamRxState::new(codec, codec.frame_ms, jitter_max_ms) {
         Ok(state) => state,
         Err(error) => {
             report_error(&inner, &session, &audio_error(&error));
@@ -2032,7 +2063,7 @@ async fn run_session(
         INITIAL_TARGET_MS,
         rx_state.frame_ms,
     )));
-    let mut adaptive_jitter = AdaptiveJitterDepth::new(rx_state.frame_ms);
+    let mut adaptive_jitter = AdaptiveJitterDepth::new(rx_state.frame_ms, jitter_max_ms);
     let mut arrival_jitter = SampleStats::new(256);
     let mut arrival_peak = ArrivalPeakWindow::default();
     let mut last_adaptive_underruns = 0u32;
@@ -2411,6 +2442,7 @@ async fn run_session(
                                             observed,
                                             desired,
                                             rx_state.frame_ms,
+                                            jitter_max_ms,
                                         );
                                         adaptive_jitter.raise_to(target);
                                         rx_state.packet_reorder.set_target_frames(target);
@@ -2671,6 +2703,7 @@ async fn run_session(
                     observed_target,
                     desired_target,
                     rx_state.frame_ms,
+                    jitter_max_ms,
                 );
                 adaptive_jitter.raise_to(target_frames);
                 rx_state.packet_reorder.set_target_frames(target_frames);
@@ -4124,7 +4157,7 @@ impl StreamRxState {
     }
 
     /// 按给定有效帧长建一整套接收态。
-    fn new(codec: CodecConfig, frame_ms: u32) -> Result<Self, AudioError> {
+    fn new(codec: CodecConfig, frame_ms: u32, max_target_ms: u64) -> Result<Self, AudioError> {
         let frame_ms = frame_ms.max(1);
         let effective = effective_codec(codec, frame_ms);
         Ok(Self {
@@ -4132,7 +4165,10 @@ impl StreamRxState {
             frame_period: Duration::from_millis(u64::from(frame_ms)),
             frame_us: frame_ms.saturating_mul(1_000),
             audio_receiver: AudioReceiver::new(effective)?,
-            packet_reorder: PacketReorderBuffer::new(Duration::from_millis(u64::from(frame_ms))),
+            packet_reorder: PacketReorderBuffer::new(
+                Duration::from_millis(u64::from(frame_ms)),
+                max_target_ms,
+            ),
             flag_mismatches: 0,
         })
     }
@@ -4142,12 +4178,18 @@ impl StreamRxState {
     /// 重建而不是「改字段」：`OpusDecoder` 的帧长在构造时就固定了，中途改长度只会让解码
     /// 失败并静默走掩盖 —— 那正是本次要根治的症状。返回错误时解码态保持原样（帧长没变），
     /// 调用方据此决定是否降级处理。
-    fn retarget(&mut self, codec: CodecConfig, frame_ms: u32) -> Result<(), AudioError> {
+    fn retarget(
+        &mut self,
+        codec: CodecConfig,
+        frame_ms: u32,
+        max_target_ms: u64,
+    ) -> Result<(), AudioError> {
         let frame_ms = frame_ms.max(1);
         let effective = effective_codec(codec, frame_ms);
         let receiver = AudioReceiver::new(effective)?;
         self.audio_receiver = receiver;
-        self.packet_reorder = PacketReorderBuffer::new(Duration::from_millis(u64::from(frame_ms)));
+        self.packet_reorder =
+            PacketReorderBuffer::new(Duration::from_millis(u64::from(frame_ms)), max_target_ms);
         self.frame_ms = frame_ms;
         self.frame_period = Duration::from_millis(u64::from(frame_ms));
         self.frame_us = frame_ms.saturating_mul(1_000);
@@ -4735,9 +4777,10 @@ async fn handle_control(
             // （见 `negotiated_frame_ms`），绝不因此拒绝开流。
             let negotiated = negotiated_frame_ms(&open.codec_prefs, codec.frame_ms);
             let switched = negotiated != rx_state.frame_ms;
+            let jitter_max_ms = u64::from(inner.config.jitter_max_ms);
             {
                 let previous_frame_ms = rx_state.frame_ms;
-                match rx_state.retarget(*codec, negotiated) {
+                match rx_state.retarget(*codec, negotiated, jitter_max_ms) {
                     Ok(()) => {
                         tracing::info!(
                             negotiated_frame_ms = rx_state.frame_ms,
@@ -4756,6 +4799,7 @@ async fn handle_control(
                                 jitter_depth.load(Ordering::Relaxed),
                                 previous_frame_ms,
                                 rx_state.frame_ms,
+                                jitter_max_ms,
                             ),
                             Ordering::Relaxed,
                         );
@@ -5355,7 +5399,12 @@ fn acquire_playout_mixer(
         sample_rate: 48_000,
         channels: 2,
     };
-    let slot = mixer_slot_for_frame(&mut slot, format, codec.frame_samples())?;
+    let slot = mixer_slot_for_frame(
+        &mut slot,
+        format,
+        codec.frame_samples(),
+        u64::from(inner.config.jitter_max_ms),
+    )?;
     {
         let mut guard = slot.mixer.lock().unwrap_or_else(|e| e.into_inner());
         guard
@@ -5373,6 +5422,7 @@ fn mixer_slot_for_frame(
     slot: &mut Option<Arc<PlayoutMixSlot>>,
     format: MixFormat,
     frame_samples: usize,
+    max_target_ms: u64,
 ) -> Result<Arc<PlayoutMixSlot>, AudioLinkError> {
     if let Some(existing) = slot.as_ref() {
         if existing.frame_samples == frame_samples {
@@ -5395,7 +5445,10 @@ fn mixer_slot_for_frame(
         mixer: Arc::new(Mutex::new(PcmMixer::new(
             format,
             frame_samples,
-            playback_queue_frames(u32::try_from(frame_samples / 48).unwrap_or(20).max(1)),
+            playback_queue_frames(
+                u32::try_from(frame_samples / 48).unwrap_or(20).max(1),
+                max_target_ms,
+            ),
         ))),
         frame_samples,
         owner: AtomicU32::new(0),
@@ -5572,7 +5625,9 @@ fn spawn_playout_thread(
     };
 
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), AudioLinkError>>();
-    let (frame_tx, frame_rx) = crossbeam_channel::bounded(playback_queue_frames(codec.frame_ms));
+    let jitter_max_ms = u64::from(inner.config.jitter_max_ms);
+    let (frame_tx, frame_rx) =
+        crossbeam_channel::bounded(playback_queue_frames(codec.frame_ms, jitter_max_ms));
     let rejected_marks = Arc::new(RejectedMarks::new());
     let thread_rejected_marks = Arc::clone(&rejected_marks);
     let stop = new_stop_flag();
@@ -5629,6 +5684,7 @@ fn spawn_playout_thread(
                 tap,
                 thread_stop,
                 jitter_depth,
+                jitter_max_ms,
                 thread_sync,
                 events,
                 peer,
@@ -5730,6 +5786,7 @@ fn playout_main(
     tap: Option<Arc<MeasurementTap>>,
     stop: Arc<AtomicBool>,
     jitter_depth: Arc<AtomicUsize>,
+    jitter_max_ms: u64,
     sync: PlayoutSyncHandle,
     events: broadcast::Sender<EngineEvent>,
     // M2：这一段静音账挂在哪个对端名下（事件带 id，多对端下不串流）。
@@ -5787,15 +5844,18 @@ fn playout_main(
     let period = Duration::from_millis(frame_ms);
     let silence = vec![0f32; pcm_len];
     let mut primed = false;
-    let mut depth_state =
-        PlayoutDepthState::new(jitter_depth.load(Ordering::Relaxed), frame_ms_u32);
+    let mut depth_state = PlayoutDepthState::new(
+        jitter_depth.load(Ordering::Relaxed),
+        frame_ms_u32,
+        jitter_max_ms,
+    );
     let mut backlog = PlayoutBacklog::default();
     let mut next_write = Instant::now();
     let mut expected_seq: Option<u32> = None;
     let mut pending: Option<PlaybackFrame> = None;
     let mut playout_gap = PlayoutGapState::default();
     // 进入本次缺口前的目标深度：恢复时按「实测缺口（缺失拍数）+ 相对迟到量」
-    // 抬到 base + missing_beats（封顶 120 ms），不依赖下一次 1 Hz 观测。
+    // 抬到 base + missing_beats（封顶配置的 jitter_max_ms），不依赖下一次 1 Hz 观测。
     let mut gap_base_target: usize = 0;
     let mut refill_after_underrun = false;
     let mut scheduled_reported = false;
@@ -5887,10 +5947,10 @@ fn playout_main(
         if !primed {
             let target = jitter_depth.load(Ordering::Relaxed).clamp(
                 frames_for_ms(MIN_TARGET_MS, frame_ms_u32),
-                frames_for_ms(MAX_TARGET_MS, frame_ms_u32),
+                frames_for_ms(jitter_max_ms, frame_ms_u32),
             );
             if frames.len() >= target {
-                depth_state = PlayoutDepthState::new(target, frame_ms_u32);
+                depth_state = PlayoutDepthState::new(target, frame_ms_u32, jitter_max_ms);
                 primed = true;
                 // §7 起播对齐：有排播时**首拍直接落在该帧的 target 上**，没有排播时才退回全局帧网格。
                 //
@@ -5976,10 +6036,11 @@ fn playout_main(
         }
 
         // 升档必须真的建立出额外余量。若队列还没攒到新目标，这一拍写掩盖音频但不推进序号；
-        // 弱网最多升到 120 ms；重缓冲有严格上界，不会恢复成永久增长。
+        // 弱网最多升到配置的 jitter_max_ms（延迟优先 120 ms / 稳定优先 250 ms）；
+        // 重缓冲有严格上界，不会恢复成永久增长。
         let requested_target = jitter_depth.load(Ordering::Relaxed).clamp(
             frames_for_ms(MIN_TARGET_MS, frame_ms_u32),
-            frames_for_ms(MAX_TARGET_MS, frame_ms_u32),
+            frames_for_ms(jitter_max_ms, frame_ms_u32),
         );
         let buffered_frames = frames.len() + usize::from(pending.is_some());
         // docs/77 §7.7：水位历史峰值 —— 棘轮是否真的在爬，看这一个数就够。
@@ -6169,6 +6230,7 @@ fn playout_main(
                 gap_base_target,
                 usize::try_from(recovered_gap_beats).unwrap_or(usize::MAX),
                 frame_ms_u32,
+                jitter_max_ms,
             );
             let _ = jitter_depth.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |depth| {
                 Some(depth.max(desired))
@@ -6239,7 +6301,7 @@ fn playout_main(
                 }
                 // §7：排播模式下不升档 —— 升档会引入「Hold 一拍」，而那会把整条时间轴后移一帧。
                 if !scheduled_mode && gap.raise_depth {
-                    let max_target = frames_for_ms(MAX_TARGET_MS, frame_ms_u32);
+                    let max_target = frames_for_ms(jitter_max_ms, frame_ms_u32);
                     let current = jitter_depth
                         .load(Ordering::Relaxed)
                         .clamp(frames_for_ms(MIN_TARGET_MS, frame_ms_u32), max_target);

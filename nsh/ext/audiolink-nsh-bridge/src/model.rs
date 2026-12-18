@@ -192,6 +192,8 @@ pub struct CoreSnapshot {
     pub proto_version: String,
     /// Real codec summary from `EngineConfig.codec`.
     pub codec_summary: String,
+    /// Active receive jitter cap in ms (120 = latency priority, 250 = stability priority).
+    pub jitter_max_ms: u32,
     /// Capture backend name (`wasapi-loopback` / `none`).
     pub capture_backend: String,
     /// Playout backend name (`wasapi-render` / `none`).
@@ -248,10 +250,12 @@ pub struct SettingsSnapshot {
     pub core_log_file: String,
     /// Absolute path of the NSH runner log, empty when not configured.
     pub nsh_log_file: String,
-    /// Persisted low-latency setting (hot-applied by restarting a running engine).
-    pub low_latency: bool,
-    /// Where `low_latency` came from: `nsh-settings` or `default`.
-    pub low_latency_source: String,
+    /// Persisted jitter priority: `latency` or `stability`.
+    pub jitter_priority: String,
+    /// Where `jitter_priority` came from: `nsh-settings` or `default`.
+    pub jitter_priority_source: String,
+    /// Receive jitter cap in ms implied by `jitter_priority` (120 or 250).
+    pub jitter_max_ms: u32,
     /// Whether the NSH core directory already has an identity pair.
     pub identity_present: bool,
     /// Short fingerprint of the NSH identity, empty when absent/invalid.

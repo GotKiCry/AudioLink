@@ -392,9 +392,9 @@ function App() {
     }
   };
 
-  const toggleLowLatency = () => {
-    const next = !settingsInfo().lowLatency;
-    settingsInfo.set(Core.setLowLatency(next));
+  const chooseJitterPriority = (priority: "latency" | "stability") => {
+    if (settingsInfo().jitterPriority === priority) return;
+    settingsInfo.set(Core.setJitterPriority(priority));
     snapshot.set(Core.snapshot());
   };
 
@@ -1039,17 +1039,17 @@ function App() {
     </View>
   );
 
-  const lowLatencySourceText = computed(() => {
-    const source = settingsInfo().lowLatencySource;
-    if (source === "nsh-settings") return t("settings.low_latency_source_nsh");
-    return t("settings.low_latency_source_default");
+  const jitterPrioritySourceText = computed(() => {
+    const source = settingsInfo().jitterPrioritySource;
+    if (source === "nsh-settings") return t("settings.jitter_priority_source_nsh");
+    return t("settings.jitter_priority_source_default");
   });
 
-  const lowLatencyStatusText = computed(() => {
+  const jitterPriorityStatusText = computed(() => {
     const s = snapshot();
-    if (s.phase === "restarting") return t("settings.low_latency_restarting");
+    if (s.phase === "restarting") return t("settings.jitter_priority_restarting");
     if (s.phase === "error" && s.error.length > 0) {
-      return t("settings.low_latency_restart_error", { error: s.error });
+      return t("settings.jitter_priority_restart_error", { error: s.error });
     }
     if (s.phase === "running" && s.notice.length > 0) return s.notice;
     return "";
@@ -1162,54 +1162,71 @@ function App() {
             </Text>
           </If>
           <View class="h-px bg-border" />
-          <Button
-            onPress={toggleLowLatency}
-            disabled={snapshot().phase === "restarting"}
-            role="switch"
-            accessibilityState={{
-              checked: settingsInfo().lowLatency,
-              disabled: snapshot().phase === "restarting",
-            }}
-            accessibilityLabel={t("settings.low_latency_title")}
-            class={`${settingRow} w-full`}
+          <View
+            class="gap-2"
+            role="group"
+            accessibilityLabel={t("settings.jitter_priority_title")}
           >
-            <View class="flex-1 min-w-0 gap-1">
+            <View class="gap-1">
               <Text class="text-foreground font-semibold" style={type("body")}>
-                {t("settings.low_latency_title")}
+                {t("settings.jitter_priority_title")}
               </Text>
               <Text class="text-muted-foreground" style={type("footnote")}>
-                {t("settings.low_latency_body")}
+                {t("settings.jitter_priority_body")}
               </Text>
-              <Text class="text-muted-foreground" style={type("footnote")}>
-                {lowLatencySourceText()}
-              </Text>
-              <If when={lowLatencyStatusText().length > 0}>
-                <Text
-                  style={type("footnote")}
+            </View>
+            <View class="flex-row gap-2" role="radiogroup">
+              {(
+                [
+                  ["latency", t("settings.jitter_priority_latency")],
+                  ["stability", t("settings.jitter_priority_stability")],
+                ] as ["latency" | "stability", string][]
+              ).map(([value, label]) => (
+                <Button
+                  testID={`jitter-priority-${value}`}
+                  onPress={() => chooseJitterPriority(value)}
+                  disabled={snapshot().phase === "restarting"}
+                  role="radio"
+                  selected={settingsInfo().jitterPriority === value}
+                  accessibilityState={{
+                    checked: settingsInfo().jitterPriority === value,
+                    disabled: snapshot().phase === "restarting",
+                  }}
+                  accessibilityLabel={label}
+                  class={`h-8 flex-1 flex-row px-3 ${buttonSecondary}`}
                   classList={{
-                    "text-danger": snapshot().phase === "error",
-                    "text-muted-foreground": snapshot().phase !== "error",
+                    "bg-accent": settingsInfo().jitterPriority === value,
                   }}
                 >
-                  {lowLatencyStatusText()}
-                </Text>
-              </If>
+                  <Text
+                    style={type("callout")}
+                    classList={{
+                      "text-foreground font-semibold":
+                        settingsInfo().jitterPriority === value,
+                      "text-muted-foreground":
+                        settingsInfo().jitterPriority !== value,
+                    }}
+                  >
+                    {label}
+                  </Text>
+                </Button>
+              ))}
             </View>
-            <View class="rounded-full bg-muted px-3 py-1">
+            <Text class="text-muted-foreground" style={type("footnote")}>
+              {jitterPrioritySourceText()}
+            </Text>
+            <If when={jitterPriorityStatusText().length > 0}>
               <Text
-                class="font-semibold"
                 style={type("footnote")}
                 classList={{
-                  "text-signal": settingsInfo().lowLatency,
-                  "text-muted-foreground": !settingsInfo().lowLatency,
+                  "text-danger": snapshot().phase === "error",
+                  "text-muted-foreground": snapshot().phase !== "error",
                 }}
               >
-                {settingsInfo().lowLatency
-                  ? t("settings.autostart_on")
-                  : t("settings.autostart_off")}
+                {jitterPriorityStatusText()}
               </Text>
-            </View>
-          </Button>
+            </If>
+          </View>
         </View>,
       )}
 

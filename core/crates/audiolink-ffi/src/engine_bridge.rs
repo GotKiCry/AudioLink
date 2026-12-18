@@ -93,19 +93,13 @@ pub struct EngineStartConfig {
     // not supported here"），类型由字段本身决定。
     #[uniffi(default = 0)]
     pub capabilities: u32,
-    /// 低延迟档开关：`true` = 10 ms Opus 帧 + 10 ms 播放水位；`false`（缺省）= 标准档 20 ms 帧。
+    /// 接收端自适应抖动上限（ms）：`120` = 延迟优先（缺省），`250` = 稳定优先。
     ///
-    /// 这是**发送方向**的档位：本机推流时用它编码，`OPEN_STREAM.codec_prefs` 里报出的也是它。
-    ///
-    /// **接收方向不再要求同档**：内核已实现帧长联动 —— 接收端在开流期读
-    /// `OPEN_STREAM.codec_prefs` 里第一个 `Opus` 项的帧长并跟随它解码（协商结果见
-    /// [`PeerView::negotiated_frame_ms`]）。所以两端档位不同也能正常工作，
-    /// 这个开关现在只决定「本机作为发送端时用什么帧长」。
-    ///
-    /// 为什么带 `uniffi(default = false)`：UniFFI 的 record 没有「Kotlin data class 默认参数」
-    /// 那一层，标了默认值才能让不传这个字段的老调用点继续落在标准档 —— 也就是「加字段之前的行为不变」。
-    #[uniffi(default = false)]
-    pub low_latency: bool,
+    /// 只调整接收侧抖动深度上限（队列容量 / 掩盖上限 / 重排 target 随同一配置派生），
+    /// 不改变 10 ms 发送帧长。合法范围 `60..=500`，越界由内核 `Engine::start` 拒绝。
+    /// 标 `uniffi(default = 120)` 让不传字段的旧调用点保持延迟优先行为。
+    #[uniffi(default = 120)]
+    pub jitter_max_ms: u32,
 }
 
 /// 本机状态（`localStatus()`）。
@@ -540,17 +534,10 @@ pub async fn engine_start(
             engine_config.listen.set_port(config.listen_port);
         }
         engine_config.capabilities = Capabilities::CURRENT | config.capabilities;
-        // 编码档位：低延迟档 = 10 ms Opus 帧（播放水位随之降到 10 ms，见 playout 侧的自适应深度）。
-        //
-        // 这个档位是**发送方向**的档位：本机推流时用它编码，`OPEN_STREAM.codec_prefs` 里报出的
-        // 也是它。**接收方向**已经由内核协商跟随发送端（帧长联动，见 `PeerView.negotiated_frame_ms`），
-        // 所以现在两端不同档也能正常工作 —— 本地档只决定「本机推流时用什么帧长」。
-        // 传下去的意义因此变成了「选择本机作为发送端时的档位」，而不是「保证两端一致」。
-        engine_config.codec = if config.low_latency {
-            CodecConfig::m1_low_delay_tight()
-        } else {
-            CodecConfig::m1_default()
-        };
+        // 低延迟模式开关已移除：Android 引擎始终使用当前低延迟配置（10 ms Opus 帧）。
+        // 接收方向仍按 `OPEN_STREAM.codec_prefs` 跟随发送端帧长解码（见 `PeerView.negotiated_frame_ms`）。
+        engine_config.codec = CodecConfig::m1_low_delay_tight();
+        engine_config.jitter_max_ms = config.jitter_max_ms;
         engine_config.playout = playout.map(|feed| playout_factory(share_feed(feed)));
         engine_config.capture = capture.map(|pull| capture_factory(share_pull(pull)));
         let engine = Engine::start(engine_config)
@@ -872,8 +859,8 @@ mod tests {
             listen_port: free_udp_port(),
             // 这条用例不关心平台能力位：显式写 0 = 与加这个字段之前逐位一致。
             capabilities: 0,
-            // 同理：显式标准档 = 与加这个字段之前逐位一致（低延迟档另有用例覆盖）。
-            low_latency: false,
+            // 显式缺省抖动上限 = 延迟优先（120 ms）。
+            jitter_max_ms: audiolink_engine::DEFAULT_JITTER_MAX_MS,
         }
     }
 
@@ -971,6 +958,35 @@ mod tests {
             ErrorCode::NoPeer.as_u16()
         );
 
+        engine_stop().await.unwrap();
+
+        // 9) 抖动上限透传与校验：越界值由内核拒绝（证明确实传到了 EngineConfig），
+        //    稳定优先 250 ms 可正常启动。
+        let invalid = EngineStartConfig {
+            jitter_max_ms: 10,
+            ..cfg.clone()
+        };
+        let error = engine_start(invalid, None, None).await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::BadRequest.as_u16(), "{error}");
+        assert!(
+            error.context().contains("jitter_max_ms"),
+            "越界拒绝应点名字段：{error}"
+        );
+        let stable = EngineStartConfig {
+            jitter_max_ms: audiolink_engine::STABLE_JITTER_MAX_MS,
+            ..cfg.clone()
+        };
+        engine_start(stable.clone(), None, None).await.unwrap();
+        // 相同配置幂等；仅抖动上限不同按配置冲突处理（热切换由上层重启引擎）。
+        engine_start(stable, None, None).await.unwrap();
+        let conflict = EngineStartConfig {
+            jitter_max_ms: audiolink_engine::DEFAULT_JITTER_MAX_MS,
+            ..cfg.clone()
+        };
+        assert_eq!(
+            engine_start(conflict, None, None).await.unwrap_err().code(),
+            ErrorCode::Busy.as_u16()
+        );
         engine_stop().await.unwrap();
     }
 
