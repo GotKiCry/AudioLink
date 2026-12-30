@@ -24619,8 +24619,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 | 指标 | 值 |
 |---|---|
-| 组件 | 114 |
-| allowed | 113 |
+| 组件 | 47 |
+| allowed | 46 |
 | notice | 1 |
 | denied | 0 |
 

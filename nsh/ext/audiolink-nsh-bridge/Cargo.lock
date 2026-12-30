@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "audiolink-audio"
-version = "1.0.2-alpha.2"
+version = "1.1.0-alpha.1"
 dependencies = [
  "audiolink-proto",
  "audiolink-types",
@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "audiolink-discovery"
-version = "1.0.2-alpha.2"
+version = "1.1.0-alpha.1"
 dependencies = [
  "audiolink-proto",
  "audiolink-types",
@@ -143,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "audiolink-engine"
-version = "1.0.2-alpha.2"
+version = "1.1.0-alpha.1"
 dependencies = [
  "audiolink-audio",
  "audiolink-identity",
@@ -166,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "audiolink-identity"
-version = "1.0.2-alpha.2"
+version = "1.1.0-alpha.1"
 dependencies = [
  "audiolink-types",
  "p256",
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "audiolink-net"
-version = "1.0.2-alpha.2"
+version = "1.1.0-alpha.1"
 dependencies = [
  "audiolink-proto",
  "audiolink-types",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "audiolink-proto"
-version = "1.0.2-alpha.2"
+version = "1.1.0-alpha.1"
 dependencies = [
  "audiolink-types",
  "postcard",
@@ -225,7 +225,7 @@ dependencies = [
 
 [[package]]
 name = "audiolink-types"
-version = "1.0.2-alpha.2"
+version = "1.1.0-alpha.1"
 dependencies = [
  "serde",
 ]

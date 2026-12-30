@@ -1,3 +1,4 @@
+import { appInfo } from "nsh";
 import { expect, open, test } from "nsh/test";
 import { Core } from "audiolink-nsh-bridge";
 import { peerMetricValues } from "./src/peerMetrics";
@@ -823,7 +824,7 @@ test("settings screen shows tray, startup, logs, NSH data and update states", as
   // In a headless/development run checkForUpdate resolves null: the real
   // "up to date" state is shown, not a mock version.
   await app.press("text:检查更新");
-  await app.waitFor("text:已是最新版本（0.1.0）");
+  await app.waitFor("text:已是最新版本（" + appInfo().version + "）");
 
   // Language switches the whole shell immediately.
   await app.press("text:English");
