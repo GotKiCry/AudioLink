@@ -28,6 +28,54 @@ nav.receive:
   en: Receive
   zh-CN: 接收
 
+role.to_broadcast:
+  en: Switch to Broadcast
+  zh-CN: 切换到广播
+
+role.to_receive:
+  en: Switch to Receive
+  zh-CN: 切换到接收
+
+role.receiving:
+  en: Receive mode is active
+  zh-CN: 当前为接收模式
+
+role.broadcasting:
+  en: Broadcast mode is active
+  zh-CN: 当前为广播模式
+
+role.end_receive:
+  en: Switching will disconnect the current hosts and stop playback.
+  zh-CN: 切换后将停止播放并断开连接。
+
+role.end_broadcast:
+  en: Switching will stop the broadcast and disconnect all receivers.
+  zh-CN: 切换后将停止广播并断开连接。
+
+role.end_advertising:
+  en: Switching will stop the broadcast and start searching for hosts.
+  zh-CN: 切换后将停止广播，开始搜索主机。
+
+role.end_loopback:
+  en: Switching will stop the local loopback test and disconnect any receivers.
+  zh-CN: 切换后将停止本机回环验证，并断开已连接的接收设备。
+
+role.receive_hint:
+  en: Switch to find and connect to hosts on your local network.
+  zh-CN: 切换后可搜索并连接局域网主机。
+
+role.pc_broadcast_hint:
+  en: Once you switch, receivers that connect will hear this PC’s system audio.
+  zh-CN: 切换后，接入这台电脑的设备将自动收到系统声音。
+
+role.phone_broadcast_hint:
+  en: After switching, choose an audio source to start broadcasting.
+  zh-CN: 切换后选择音源即可开始广播。
+
+role.end_capture:
+  en: Switching will stop audio capture and the broadcast.
+  zh-CN: 切换后将停止音频采集和广播。
+
 node.local:
   en: Local node
   zh-CN: 本机节点
@@ -60,14 +108,6 @@ status.waiting_host:
   en: Waiting for a host to broadcast
   zh-CN: 等待主机开始广播
 
-status.paused:
-  en: Paused · connections kept
-  zh-CN: 已暂停 · 连接保持
-
-status.idle:
-  en: Not broadcasting
-  zh-CN: 未在广播
-
 status.loopback:
   en: Local loopback · real audio path
   zh-CN: 本机回环中 · 真实音频链路
@@ -75,14 +115,6 @@ status.loopback:
 status.receiving:
   en: Receiving from %{name}
   zh-CN: 正在接收 %{name}
-
-action.resume:
-  en: Resume broadcast
-  zh-CN: 恢复广播
-
-action.pause:
-  en: Pause broadcast
-  zh-CN: 暂停广播
 
 devices.title:
   en: Connected devices
@@ -97,8 +129,8 @@ devices.none_title:
   zh-CN: 尚未连接设备
 
 devices.none_body:
-  en: Other AudioLink nodes on the same network appear below and can connect; inbound connections are accepted automatically.
-  zh-CN: 同一局域网的其它 AudioLink 节点会出现在下方并可发起连接；本机也会自动接受入站连接。
+  en: On another device, open Receive and select this PC. System audio starts streaming as soon as it connects.
+  zh-CN: 在另一台设备的「接收」页选择这台电脑，连接后自动发送系统声音。
 
 devices.disconnect:
   en: Disconnect
@@ -265,8 +297,8 @@ receive.empty_title:
   zh-CN: 未在接收
 
 receive.empty_body:
-  en: When a host on the same network starts broadcasting and connects to this node, its audio plays automatically through this PC's WASAPI output.
-  zh-CN: 同一局域网的主机开始广播并连接本机后，音频会自动通过本机 WASAPI 输出播放。
+  en: Select a broadcasting device below to play its audio on this PC.
+  zh-CN: 从下方选择正在广播的设备，连接后通过本机播放。
 
 receive.playing:
   en: Playing through this PC's WASAPI output
@@ -314,10 +346,6 @@ m.tab_receive:
   en: Receive
   zh-CN: 接收
 
-m.tab_send:
-  en: Send
-  zh-CN: 发送
-
 m.settings:
   en: Settings
   zh-CN: 设置
@@ -335,12 +363,12 @@ m.service_off:
   zh-CN: 前台服务未启动
 
 m.service_starting:
-  en: Foreground service running · waiting for engine…
-  zh-CN: 前台服务已启动 · 等待引擎…
+  en: "Getting ready…"
+  zh-CN: "正在准备…"
 
 m.receiving_live:
-  en: Receiving audio
-  zh-CN: 正在接收播放
+  en: "Receiving"
+  zh-CN: "正在接收"
 
 m.listening:
   en: Listening for a host connection
@@ -395,8 +423,8 @@ m.metric_channels:
   zh-CN: 声道
 
 m.metric_buffer:
-  en: Output buffer
-  zh-CN: 输出缓冲
+  en: "Output buffer"
+  zh-CN: "当前输出缓冲"
 
 m.metric_underruns:
   en: Track underruns
@@ -427,8 +455,8 @@ m.metric_ring:
   zh-CN: 播放环
 
 m.metric_queued:
-  en: Queue level
-  zh-CN: 队列水位
+  en: "Queue"
+  zh-CN: "队列"
 
 m.value_frames:
   en: "%{frames} frames"
@@ -463,8 +491,8 @@ m.peers_none_body:
   zh-CN: 同一局域网的主机可连接本机，也可以在下方连接主机。
 
 m.disconnect:
-  en: Disconnect
-  zh-CN: 断开
+  en: "Disconnect"
+  zh-CN: "断开连接"
 
 m.mute:
   en: Mute
@@ -475,24 +503,24 @@ m.unmute:
   zh-CN: 取消静音
 
 m.discovered_title:
-  en: Discovered devices
-  zh-CN: 发现的设备
+  en: "Discovered hosts"
+  zh-CN: "发现的主机"
 
 m.refresh:
   en: Refresh
   zh-CN: 刷新
 
 m.refreshing:
-  en: Scanning…
-  zh-CN: 扫描中…
+  en: "Refreshing"
+  zh-CN: "正在刷新"
 
 m.discovery_searching:
-  en: Searching for hosts on the local network
-  zh-CN: 正在搜索同一局域网内的主机
+  en: "Searching for hosts…"
+  zh-CN: "正在搜索主机…"
 
 m.discovery_empty:
-  en: No other devices discovered yet
-  zh-CN: 暂未发现其他设备
+  en: "No hosts found"
+  zh-CN: "未发现主机"
 
 m.discovery_failed:
   en: Could not scan the local network
@@ -547,8 +575,8 @@ m.send_subtitle:
   zh-CN: 采集这台手机的声音并推送给主机
 
 m.capture_title:
-  en: Capture source
-  zh-CN: 发送源
+  en: Audio source
+  zh-CN: 音源
 
 m.capture_off:
   en: "Off"
@@ -563,8 +591,8 @@ m.capture_loopback:
   zh-CN: 系统内录
 
 m.capture_state:
-  en: Capture
-  zh-CN: 采集状态
+  en: "Source status"
+  zh-CN: "音源状态"
 
 m.capture_idle:
   en: Idle
@@ -618,14 +646,6 @@ m.target:
   en: Target
   zh-CN: 目标
 
-m.sender_start:
-  en: Start streaming
-  zh-CN: 开始推流
-
-m.sender_stop:
-  en: Stop streaming
-  zh-CN: 停止推流
-
 m.sender_not_connected:
   en: Not connected to a host
   zh-CN: 未连接主机
@@ -635,12 +655,12 @@ m.sender_connected_idle:
   zh-CN: 已连接 · 未推流
 
 m.sender_sending:
-  en: Streaming
-  zh-CN: 发送中
+  en: "Broadcasting"
+  zh-CN: "正在广播"
 
-m.sender_gate_connect:
-  en: Connect to a host and choose an audio source to start streaming.
-  zh-CN: 连接主机并选择发送源后即可开始推流。
+m.receiver_hint:
+  en: Open Receive on another device and select this phone.
+  zh-CN: 在另一台设备的「接收」页选择这台手机。
 
 m.sender_gate_capture:
   en: Choose an audio source to start streaming.
@@ -683,16 +703,16 @@ m.metric_late:
   zh-CN: 迟到丢弃
 
 m.metric_e2e:
-  en: End-to-end
-  zh-CN: 端到端延迟
+  en: "End-to-end latency"
+  zh-CN: "实际端到端延迟"
 
 m.metric_no_stream:
   en: No active stream
   zh-CN: 尚无活动流
 
 m.signal_live:
-  en: Audio level ribbon, audio flowing
-  zh-CN: 音频电平声纹带，音频正在流动
+  en: "Audio transmission activity"
+  zh-CN: "声纹带：传输活动"
 
 m.signal_idle:
   en: Audio level ribbon, quiet
@@ -731,8 +751,8 @@ m.settings_title:
   zh-CN: 设置
 
 m.settings_subtitle:
-  en: Software updates and about
-  zh-CN: 软件更新与关于
+  en: "Device, updates and about"
+  zh-CN: "设备、更新与关于"
 
 m.settings_about:
   en: About
@@ -743,28 +763,28 @@ m.version:
   zh-CN: 版本
 
 m.bridge_protocol:
-  en: Host bridge
-  zh-CN: 宿主通道协议
+  en: "Protocol version"
+  zh-CN: "协议版本"
 
 m.bridge_protocol_value:
   en: "v%{api}"
   zh-CN: "v%{api}"
 
 m.peer_jitter_policy_label:
-  en: "This device's jitter buffer priority"
-  zh-CN: "此设备的抖动缓冲策略"
+  en: "Latency policy"
+  zh-CN: "延迟策略"
 
 m.peer_jitter_policy_hint:
   en: "Changes apply only to this device and sync to the other end automatically; no engine restart."
   zh-CN: "只影响此设备，并自动同步到对端；不会重启音频引擎。"
 
 m.jitter_priority_latency:
-  en: "Latency first (120 ms)"
-  zh-CN: "延迟优先（120 ms）"
+  en: "Low latency"
+  zh-CN: "低延迟"
 
 m.jitter_priority_stability:
-  en: "Stability first (250 ms)"
-  zh-CN: "稳定优先（250 ms）"
+  en: "More stable"
+  zh-CN: "更稳定"
 
 m.update_title:
   en: Software update
@@ -787,8 +807,8 @@ m.update_up_to_date:
   zh-CN: "已是最新版本（%{version}）"
 
 m.update_available:
-  en: "Version %{version} available (current %{current})"
-  zh-CN: "发现新版本 %{version}（当前 %{current}）"
+  en: "Version %{version} available"
+  zh-CN: "发现新版本 %{version}"
 
 m.update_notes:
   en: Release notes
@@ -826,6 +846,254 @@ m.update_failed:
   en: "Update failed: %{message}"
   zh-CN: "更新失败：%{message}"
 
+m.manual:
+  en: "Manual connection"
+  zh-CN: "手动连接"
+
+m.cancel:
+  en: "Cancel"
+  zh-CN: "取消"
+
+m.save:
+  en: "Save"
+  zh-CN: "保存"
+
+m.clear:
+  en: "Clear"
+  zh-CN: "清除"
+
+m.clear_history:
+  en: "Clear history"
+  zh-CN: "清除历史记录"
+
+m.clear_question:
+  en: "Clear history?"
+  zh-CN: "清除历史记录？"
+
+m.history:
+  en: "History"
+  zh-CN: "历史记录"
+
+m.history_broadcasting:
+  en: "Broadcasting"
+  zh-CN: "广播中"
+
+m.today:
+  en: "Today"
+  zh-CN: "今天"
+
+m.yesterday:
+  en: "Yesterday"
+  zh-CN: "昨天"
+
+m.already:
+  en: "Already connected to this host"
+  zh-CN: "已连接到该主机"
+
+m.connect_to:
+  en: "Connect to %{name}"
+  zh-CN: "连接到 %{name}"
+
+m.choose_host:
+  en: "Choose host"
+  zh-CN: "选择主机"
+
+m.step:
+  en: "Step %{step} of %{total}, %{label}"
+  zh-CN: "步骤 %{step}/%{total} %{label}"
+
+m.current_step:
+  en: "Current step"
+  zh-CN: "当前步骤"
+
+m.no_new:
+  en: "No new hosts found"
+  zh-CN: "未发现新主机"
+
+m.hosts:
+  en: "Connected hosts"
+  zh-CN: "已连接主机"
+
+m.host_count:
+  en: "%{count} hosts"
+  zh-CN: "%{count} 台主机"
+
+m.receiving:
+  en: "Receiving · %{count} hosts"
+  zh-CN: "正在接收 · %{count} 台主机"
+
+m.partial:
+  en: "%{count} failed"
+  zh-CN: "%{count} 路失败"
+
+m.retry:
+  en: "Retry"
+  zh-CN: "重试"
+
+m.failed:
+  en: "Connection failed"
+  zh-CN: "连接失败"
+
+m.timeout:
+  en: "Timed out"
+  zh-CN: "连接超时"
+
+m.invalid_address:
+  en: "Invalid address"
+  zh-CN: "地址无效"
+
+m.cannot_connect:
+  en: "Couldn't connect to %{name} · %{reason}"
+  zh-CN: "无法连接到%{name} · %{reason}"
+
+m.limit:
+  en: "Cannot add host"
+  zh-CN: "无法添加主机"
+
+m.max_hosts:
+  en: "Limit of 8 sources reached"
+  zh-CN: "已达到 8 路上限"
+
+m.ok:
+  en: "OK"
+  zh-CN: "知道了"
+
+m.output:
+  en: "Output"
+  zh-CN: "输出"
+
+m.speaker:
+  en: "Device speaker"
+  zh-CN: "本机扬声器"
+
+m.mix:
+  en: "Mix output"
+  zh-CN: "混音输出"
+
+m.mixed:
+  en: "Mixed output"
+  zh-CN: "混合输出"
+
+m.source_count:
+  en: "Sources"
+  zh-CN: "路数"
+
+m.playing:
+  en: "Playing"
+  zh-CN: "播放中"
+
+m.muted:
+  en: "Muted"
+  zh-CN: "已静音"
+
+m.show:
+  en: "View"
+  zh-CN: "查看"
+
+m.collapse:
+  en: "Collapse"
+  zh-CN: "收起"
+
+m.details:
+  en: "Details"
+  zh-CN: "详情"
+
+m.volume:
+  en: "Volume"
+  zh-CN: "音量"
+
+m.decrease:
+  en: "Decrease volume"
+  zh-CN: "降低音量"
+
+m.increase:
+  en: "Increase volume"
+  zh-CN: "提高音量"
+
+m.quality:
+  en: "Network quality"
+  zh-CN: "网络质量"
+
+m.jitter_limit:
+  en: "Jitter limit %{ms} ms"
+  zh-CN: "抖动上限 %{ms} ms"
+
+m.device_info:
+  en: "Device information"
+  zh-CN: "设备信息"
+
+m.id:
+  en: "Device ID"
+  zh-CN: "设备 ID"
+
+m.address:
+  en: "Address"
+  zh-CN: "地址"
+
+m.state:
+  en: "Status"
+  zh-CN: "状态"
+
+m.frame:
+  en: "Frame duration"
+  zh-CN: "帧长"
+
+m.local:
+  en: "Device and protocol"
+  zh-CN: "本机与协议"
+
+m.device:
+  en: "Device"
+  zh-CN: "设备"
+
+m.device_name:
+  en: "Device name"
+  zh-CN: "设备名称"
+
+m.edit_device:
+  en: "Edit device name"
+  zh-CN: "编辑设备名称"
+
+m.wait_receiver:
+  en: "Waiting for receivers"
+  zh-CN: "广播已开启 · 等待接入"
+
+m.manage:
+  en: "Manage device"
+  zh-CN: "管理设备"
+
+m.connection:
+  en: "Connection details"
+  zh-CN: "连接详情"
+
+m.diagnostics:
+  en: "Metrics and diagnostics"
+  zh-CN: "完整指标与诊断"
+
+m.auth_failed:
+  en: "Permission denied"
+  zh-CN: "授权失败"
+
+m.loopback_failed:
+  en: "System audio unavailable"
+  zh-CN: "无法使用系统内录"
+
+m.auth_hint:
+  en: "Try again or use the microphone."
+  zh-CN: "请重新授权或改用麦克风。"
+
+m.authorize:
+  en: "Try again"
+  zh-CN: "重新授权"
+
+m.use_mic:
+  en: "Use microphone"
+  zh-CN: "改用麦克风"
+
+m.no_loopback:
+  en: "System audio requires Android 10 or later"
+  zh-CN: "系统内录需要 Android 10 或更高版本"
+
 # ---- M3 Windows desktop shell (App.tsx) ----
 
 nav.settings:
@@ -835,14 +1103,6 @@ nav.settings:
 tray.show:
   en: "Show main window"
   zh-CN: "显示主窗口"
-
-tray.resume:
-  en: "Resume broadcast"
-  zh-CN: "恢复广播"
-
-tray.pause:
-  en: "Pause broadcast"
-  zh-CN: "暂停广播"
 
 tray.status:
   en: "Status"
@@ -863,14 +1123,6 @@ tray.status_receiving:
 tray.status_loopback:
   en: "Local loopback running"
   zh-CN: "本机回环运行中"
-
-tray.status_paused:
-  en: "Paused · connections kept"
-  zh-CN: "已暂停 · 连接保持"
-
-tray.status_idle:
-  en: "Not broadcasting"
-  zh-CN: "未在广播"
 
 tray.quit:
   en: "Quit AudioLink"

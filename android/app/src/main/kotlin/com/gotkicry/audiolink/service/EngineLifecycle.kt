@@ -51,6 +51,8 @@ internal class EngineLifecycle<S>(
 ) {
     private var requested = false
     private var closed = false
+    // 仅由串行队列读写。已进入 native 的启动必须配对停止，排队时过期的启动可跳过。
+    private var stopRequired = false
     var generation: Long = 0
         private set
 
@@ -64,6 +66,8 @@ internal class EngineLifecycle<S>(
         requested = true
         val token = ++generation
         queue.enqueue {
+            if (!isCurrent(token)) return@enqueue
+            stopRequired = true
             var status: S? = null
             var error: String? = null
             // 正式日志（不是临时的）：引擎启动失败的原因在界面上一度只写进 state.engineError，
@@ -93,6 +97,8 @@ internal class EngineLifecycle<S>(
         val token = ++generation
         if (!closed) publish(null, null)
         queue.enqueue {
+            if (!stopRequired) return@enqueue
+            stopRequired = false
             var error: String? = null
             try {
                 stopEngine()

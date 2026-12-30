@@ -58,7 +58,7 @@ class CaptureController(
      *
      * 生命周期与引擎一致：引擎起来时创建、引擎停止前 [close]。
      */
-    val pull: PcmPull = CapturePcmPull(ring, probe = probeHub?.capturePull, events = probeHub?.events)
+    val pull = CapturePcmPull(ring, probe = probeHub?.capturePull, events = probeHub?.events)
 
     private val machine = CaptureStateMachine(backoff)
 
@@ -108,6 +108,8 @@ class CaptureController(
         thread?.interrupt()
         stopSourceQuietly()
         joinWorker(thread)
+        // 下次自动广播只允许读到这次选定音源后的样本。
+        ring.clear()
         return synchronized(guard) {
             machine.onEvent(CaptureEvent.Stopped, clock())
             machine.state

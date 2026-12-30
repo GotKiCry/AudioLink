@@ -6,7 +6,8 @@ use audiolink_audio::{
 };
 use audiolink_engine::{Engine, EngineConfig};
 use audiolink_ffi::{
-    EngineStartConfig, PcmFeed, PcmPull, engine_start, engine_stop, local_status, peers, start_send,
+    EngineStartConfig, PcmFeed, PcmPull, engine_start, engine_stop, local_status, peers,
+    start_broadcast, start_send,
 };
 use audiolink_types::ErrorCode;
 use std::net::{SocketAddr, UdpSocket};
@@ -95,16 +96,21 @@ async fn until(mut condition: impl FnMut() -> bool) {
     .expect("状态应在 5 s 内收敛");
 }
 
-async fn remote(dir: &std::path::Path, name: &str, writes: Arc<AtomicUsize>) -> Arc<Engine> {
+fn listener_config(dir: &std::path::Path, name: &str, writes: Arc<AtomicUsize>) -> EngineConfig {
     let mut config = EngineConfig::new(name, dir.join(name));
     config.listen = "127.0.0.1:0".parse().unwrap();
-    config.capture = Some(Arc::new(|| Ok(Box::new(SyntheticCapture::new(20, 440.0)?))));
     config.playout = Some(Arc::new(move || {
         Ok(Box::new(Sink {
             inner: NullPlayout::new(60),
             writes: Arc::clone(&writes),
         }))
     }));
+    config
+}
+
+async fn remote(dir: &std::path::Path, name: &str, writes: Arc<AtomicUsize>) -> Arc<Engine> {
+    let mut config = listener_config(dir, name, writes);
+    config.capture = Some(Arc::new(|| Ok(Box::new(SyntheticCapture::new(20, 440.0)?))));
     Engine::start(config).await.unwrap()
 }
 
@@ -179,6 +185,7 @@ async fn check_restarts() {
     assert!(first.is_ok());
     assert_eq!(conflict.unwrap_err().code(), ErrorCode::Busy.as_u16());
     engine_stop().await.unwrap();
+    check_broadcast(&config, addr, dir.path()).await;
     // 三轮，每轮覆盖空闲、已连接、接收中、发送中，共 12 次同端口重启。
     for round in 0..3 {
         for phase in 0..4 {
@@ -248,7 +255,10 @@ async fn check_restarts() {
     .await
     .unwrap();
     let remote = remote(dir.path(), "blocked", Arc::new(AtomicUsize::new(0))).await;
-    pair(&remote, addr).await;
+    let _accept = remote.spawn_accept_loop();
+    audiolink_ffi::connect(remote.local_addr().to_string())
+        .await
+        .unwrap();
     remote
         .start_send(audiolink_types::NodeId::from_hex(&local.id_hex).unwrap())
         .await
@@ -276,4 +286,88 @@ async fn check_restarts() {
     engine_stop().await.unwrap();
     drop(UdpSocket::bind(bind_addr).unwrap());
     remote.shutdown().await;
+}
+
+async fn check_broadcast(config: &EngineStartConfig, addr: SocketAddr, dir: &std::path::Path) {
+    let local = engine_start(config.clone(), None, Some(Box::new(Pull(Arc::default()))))
+        .await
+        .unwrap();
+    let host = audiolink_types::NodeId::from_hex(&local.id_hex).unwrap();
+    let first_writes = Arc::new(AtomicUsize::new(0));
+    let second_writes = Arc::new(AtomicUsize::new(0));
+    let first = Engine::start(listener_config(dir, "listener-one", first_writes.clone()))
+        .await
+        .unwrap();
+    let second = Engine::start(listener_config(dir, "listener-two", second_writes.clone()))
+        .await
+        .unwrap();
+    pair(&first, addr).await;
+    pair(&second, addr).await;
+    let session = |receiver: &Engine| {
+        peers()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id_hex == receiver.info().id.to_hex() && p.state == "streaming")
+            .and_then(|p| p.inbound_session)
+    };
+    until(|| session(&first).is_some() && session(&second).is_some()).await;
+    let old = session(&first).unwrap();
+    let (a, b) = tokio::join!(
+        start_broadcast(old),
+        start_broadcast(session(&second).unwrap())
+    );
+    a.unwrap();
+    b.unwrap();
+    until(|| first_writes.load(Ordering::Relaxed) > 2 && second_writes.load(Ordering::Relaxed) > 2)
+        .await;
+    first.disconnect(host).await.unwrap();
+    let before = second_writes.load(Ordering::Relaxed);
+    until(|| session(&first).is_none() && second_writes.load(Ordering::Relaxed) > before + 2).await;
+    pair(&first, addr).await;
+    until(|| session(&first).is_some()).await;
+    assert_eq!(
+        start_broadcast(old).await.unwrap_err().code(),
+        ErrorCode::NoPeer.as_u16()
+    );
+    let before = first_writes.load(Ordering::Relaxed);
+    start_broadcast(session(&first).unwrap()).await.unwrap();
+    until(|| first_writes.load(Ordering::Relaxed) > before + 2).await;
+    engine_stop().await.unwrap();
+    // 原主机以同一身份、同一端口切回接收。两台听众的自动重拨不能重新建会话。
+    let receiver = engine_start(config.clone(), Some(Box::new(Feed(Arc::default()))), None)
+        .await
+        .unwrap();
+    assert_eq!(local.id_hex, receiver.id_hex);
+    assert!(receiver.can_receive && !receiver.can_send);
+    until(|| first.peers().is_empty() && second.peers().is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(peers().unwrap().is_empty(), "接收模式接受了旧听众的重拨");
+    assert!(first.peers().is_empty() && second.peers().is_empty());
+    // 手动输入和历史记录直连也应快速失败。
+    let refused = tokio::time::timeout(Duration::from_secs(2), first.connect(addr))
+        .await
+        .unwrap();
+    assert_eq!(refused.unwrap_err().code(), ErrorCode::NoPeer);
+    assert!(peers().unwrap().is_empty());
+
+    // 旧版接收端仍会回 HELLO_ACK。新接收端须校验对方当前的发送能力。
+    let _accept = first.spawn_accept_loop();
+    let error = audiolink_ffi::connect(first.local_addr().to_string())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::CapUnsupported.as_u16());
+    until(|| peers().unwrap().is_empty() && first.peers().is_empty()).await;
+    engine_stop().await.unwrap();
+
+    // 明确拒绝后原来的重拨已经结束。重新开启广播时必须等听众重新选择主机。
+    engine_start(config.clone(), None, Some(Box::new(Pull(Arc::default()))))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(peers().unwrap().is_empty());
+    pair(&second, addr).await;
+    until(|| session(&second).is_some()).await;
+    engine_stop().await.unwrap();
+    first.shutdown().await;
+    second.shutdown().await;
 }

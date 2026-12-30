@@ -29,6 +29,7 @@
       "signal": "#1B7F37",
       "warn": "#9A5B00",
       "danger": "#C62F2A",
+      "errorsoft": "#FDECEA",
       "accentink": "#0062CE"
     },
     "dark": {
@@ -53,6 +54,7 @@
       "signal": "#4CD964",
       "warn": "#FFD60A",
       "danger": "#FF6961",
+      "errorsoft": "#3A1F20",
       "accentink": "#3F9EFF"
     }
   }

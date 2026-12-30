@@ -1,6 +1,7 @@
 package com.gotkicry.audiolink.shell
 
 import android.content.Intent
+import android.os.Build
 import android.util.Log
 import com.gotkicry.audiolink.BuildConfig
 import com.gotkicry.audiolink.MainActivity
@@ -9,6 +10,8 @@ import com.gotkicry.audiolink.capture.MediaProjectionRequestActivity
 import com.gotkicry.audiolink.core.TelemetryView
 import com.gotkicry.audiolink.core.telemetry as ffiTelemetry
 import com.gotkicry.audiolink.service.AudioLinkService
+import com.gotkicry.audiolink.service.DevicePreferences
+import com.gotkicry.audiolink.service.SYSTEM_LOOPBACK_MIN_SDK
 import com.gotkicry.audiolink.service.JitterPriority
 import com.gotkicry.audiolink.service.LanDiscoveryState
 import com.gotkicry.audiolink.service.discoverLanHosts
@@ -24,6 +27,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -45,10 +51,13 @@ class NshHostBridge(
     private val view: NshView,
 ) {
     private val appContext = activity.applicationContext
+    private val preferences = DevicePreferences(appContext)
+    private val loopbackSupported = Build.VERSION.SDK_INT >= SYSTEM_LOOPBACK_MIN_SDK
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val updateController = UpdateController(appContext)
     private val discovery = MutableStateFlow(LanDiscoveryState(scanning = false))
     private var discoveryJob: Job? = null
+    private var resumed = false
 
     /** 最近一次 1 s 采样的 FFI 聚合遥测；引擎未运行或调用失败时为 null（TSX 显示诚实空态）。 */
     @Volatile
@@ -80,10 +89,12 @@ class NshHostBridge(
     }
 
     fun onResume() {
+        resumed = true
         startDiscovery()
     }
 
     fun onPause() {
+        resumed = false
         stopDiscovery()
     }
 
@@ -120,6 +131,9 @@ class NshHostBridge(
                     discovery = discoveryState,
                     update = update.toProtocolSnapshot(updateController.currentVersion),
                     hostNotice = notice,
+                    history = preferences.history(),
+                    deviceName = preferences.deviceName,
+                    loopbackSupported = loopbackSupported,
                     shell = "nsh",
                 ),
             )
@@ -171,9 +185,17 @@ class NshHostBridge(
                 NshHostProtocol.okCommand(name)
             }
 
+            NshHostProtocol.CMD_SELECT_ROLE -> {
+                hostNotice = null
+                AudioLinkService.selectRole(appContext, send = args["role"] == "send")
+                NshHostProtocol.okCommand(name)
+            }
+
             NshHostProtocol.CMD_SENDER_CONNECT -> {
                 val addr = args["addr"] as String
-                if (AudioLinkService.state.value.sender.connecting) {
+                if (AudioLinkService.state.value.sendMode) {
+                    NshHostProtocol.error("E_NOT_AVAILABLE", "only a receiver can connect")
+                } else if (AudioLinkService.state.value.sender.connecting) {
                     NshHostProtocol.error("E_BUSY", "a connection attempt is already in progress")
                 } else {
                     activity.requestNotificationPermissionIfNeeded()
@@ -182,22 +204,32 @@ class NshHostBridge(
                 }
             }
 
-            NshHostProtocol.CMD_SENDER_START_SEND -> {
-                AudioLinkService.startSend(appContext)
+            NshHostProtocol.CMD_HISTORY_CLEAR -> {
+                preferences.clearHistory()
                 NshHostProtocol.okCommand(name)
             }
 
-            NshHostProtocol.CMD_SENDER_STOP_SEND -> {
-                AudioLinkService.stopSend(appContext)
+            NshHostProtocol.CMD_DEVICE_NAME -> {
+                preferences.rename(args["name"] as String)
+                if (AudioLinkService.state.value.engineRunning) AudioLinkService.refreshDeviceName(appContext)
+                NshHostProtocol.okCommand(name)
+            }
+
+            NshHostProtocol.CMD_SENDER_MUTE -> {
+                AudioLinkService.toggleSenderMute(appContext)
                 NshHostProtocol.okCommand(name)
             }
 
             NshHostProtocol.CMD_CAPTURE_SELECT -> {
+                if (!AudioLinkService.state.value.sendMode) {
+                    return NshHostProtocol.error("E_NOT_AVAILABLE", "choose the send tab first")
+                }
                 hostNotice = null
                 when (args["source"] as String) {
                     "off" -> AudioLinkService.setCaptureSource(appContext, null)
 
                     "microphone" -> activity.requestRecordAudioPermission { granted ->
+                        if (closed || !AudioLinkService.state.value.sendMode) return@requestRecordAudioPermission
                         if (granted) {
                             hostNotice = null
                             AudioLinkService.setCaptureSource(appContext, CaptureSourceKind.Microphone)
@@ -210,12 +242,18 @@ class NshHostBridge(
                     }
 
                     "systemLoopback" -> {
+                        if (!loopbackSupported) return NshHostProtocol.error("E_NOT_AVAILABLE", "Android 10+")
                         // 严格保持 service 既有内录顺序：先登记用户想要内录并补 mediaProjection
                         // 前台类型位，再进系统授权页；授权回执仍由 MediaProjectionRequestActivity 送回服务。
-                        AudioLinkService.setCaptureSource(appContext, CaptureSourceKind.SystemLoopback)
-                        activity.startActivity(
-                            Intent(activity, MediaProjectionRequestActivity::class.java),
-                        )
+                        activity.requestRecordAudioPermission { granted ->
+                            if (closed || !AudioLinkService.state.value.sendMode) return@requestRecordAudioPermission
+                            if (granted) {
+                                AudioLinkService.setCaptureSource(appContext, CaptureSourceKind.SystemLoopback)
+                                activity.startActivity(Intent(activity, MediaProjectionRequestActivity::class.java))
+                            } else {
+                                hostNotice = NshHostProtocol.HostNotice(code = "loopback_permission_denied")
+                            }
+                        }
                     }
                 }
                 NshHostProtocol.okCommand(name)
@@ -283,19 +321,22 @@ class NshHostBridge(
     }
 
     private fun startDiscovery() {
-        if (closed) return
-        discoveryJob?.cancel()
+        if (closed || !resumed) return
+        val previous = discoveryJob
+        previous?.cancel()
         discoveryJob = scope.launch {
-            discovery.value = LanDiscoveryState(scanning = true)
-            try {
-                discoverLanHosts(appContext).collect { next ->
-                    discovery.value = next
+            previous?.join()
+            AudioLinkService.state.map { it.canBrowse }.distinctUntilChanged().collectLatest { browse ->
+                discovery.value = LanDiscoveryState(scanning = browse)
+                if (!browse) return@collectLatest
+                try {
+                    discoverLanHosts(appContext).collect { next -> discovery.value = next }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    Log.w(TAG, "LAN discovery failed", error)
+                    discovery.value = LanDiscoveryState(failed = true, scanning = false)
                 }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                Log.w(TAG, "LAN discovery failed", error)
-                discovery.value = LanDiscoveryState(failed = true, scanning = false)
             }
         }
     }

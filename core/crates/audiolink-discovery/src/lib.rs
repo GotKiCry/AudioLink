@@ -179,7 +179,9 @@ impl Browser {
         Self::listen(socket.into(), own_id)
     }
     fn listen(socket: UdpSocket, own_id: Option<String>) -> io::Result<Self> {
-        socket.set_read_timeout(Some(Duration::from_millis(200)))?;
+        // Wait on the worker's interruptible park so dropping a browser can
+        // immediately release the discovery port, even on a quiet LAN.
+        socket.set_nonblocking(true)?;
         let hosts = Arc::new(Mutex::new(Hosts::default()));
         let error = Arc::new(Mutex::new(None));
         let table = Arc::clone(&hosts);
@@ -194,13 +196,10 @@ impl Browser {
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .ingest(&buffer[..len], source, own_id.as_deref(), Instant::now()),
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                io::ErrorKind::WouldBlock
-                                    | io::ErrorKind::TimedOut
-                                    | io::ErrorKind::Interrupted
-                            ) => {}
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            thread::park_timeout(Duration::from_millis(50));
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                         // Windows reports an oversized datagram as WSAEMSGSIZE.
                         Err(error) if error.raw_os_error() == Some(10040) => {}
                         Err(error) => {

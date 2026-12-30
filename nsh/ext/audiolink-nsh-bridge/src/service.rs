@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -22,6 +22,7 @@ use audiolink_engine::{DEFAULT_JITTER_MAX_MS, Engine, EngineConfig};
 use audiolink_proto::discovery::DiscoveryBeacon;
 use audiolink_types::{Caps, DEFAULT_QUIC_PORT, NodeId, StreamStats};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::watch;
 
 use crate::meter::{AudioMeter, InstrumentedCapture, InstrumentedPlayout};
 use crate::model::{
@@ -39,8 +40,6 @@ use audiolink_engine::CaptureFactory;
 
 /// Commands sent from TSX to the service thread.
 enum Command {
-    /// Arm or disarm broadcast for all connected peers.
-    SetBroadcast(bool),
     /// Modify one connected peer channel's jitter policy (120 / 250 ms), sync it
     /// to the remote peer, and persist the returned revision/origin.
     SetPeerJitterPriority {
@@ -70,11 +69,7 @@ enum Internal {
     },
     SendStarted {
         generation: u64,
-        peer: NodeId,
-        result: Result<(), String>,
-    },
-    SendStopped {
-        generation: u64,
+        session: u64,
         peer: NodeId,
         result: Result<(), String>,
     },
@@ -148,6 +143,7 @@ impl EvidenceWriter {
 #[derive(Clone)]
 struct ServiceHandle {
     commands: UnboundedSender<Command>,
+    requested_broadcast: watch::Sender<bool>,
     snapshot: Arc<Mutex<CoreSnapshot>>,
     alive: Arc<AtomicBool>,
 }
@@ -189,6 +185,7 @@ pub fn ensure_service() {
         *previous = None;
     }
     let (commands, command_rx) = unbounded_channel();
+    let (requested_broadcast, role_rx) = watch::channel(true);
     let initial = CoreSnapshot {
         phase: "starting".into(),
         updated_unix_ms: unix_ms(),
@@ -222,7 +219,7 @@ pub fn ensure_service() {
                     return;
                 }
             };
-            runtime.block_on(run_service(command_rx, thread_snapshot));
+            runtime.block_on(run_service(command_rx, role_rx, thread_snapshot));
             thread_alive.store(false, Ordering::SeqCst);
         });
     if let Err(error) = spawned {
@@ -239,6 +236,7 @@ pub fn ensure_service() {
     }
     *guard = Some(ServiceHandle {
         commands,
+        requested_broadcast,
         snapshot,
         alive,
     });
@@ -293,9 +291,12 @@ pub fn start() {
     ensure_service();
 }
 
-/// Arms or disarms broadcast for connected peers.
+/// Selects the broadcast or receive role.
 pub fn set_broadcast(on: bool) {
-    send(Command::SetBroadcast(on));
+    ensure_service();
+    if let Some(handle) = current_handle() {
+        handle.requested_broadcast.send_replace(on);
+    }
 }
 
 /// Connects to a LAN peer address.
@@ -418,8 +419,7 @@ fn resolve_node_name() -> String {
         .or_else(|_| std::env::var("HOSTNAME"))
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .map(|value| format!("AudioLink · {value}"))
-        .unwrap_or_else(|| "AudioLink PC".to_string())
+        .unwrap_or_else(|| "PC".to_string())
 }
 
 /// Requested QUIC listen port (`AUDIOLINK_NSH_LISTEN_PORT`, default 58290; `0` = ephemeral).
@@ -590,11 +590,11 @@ struct Service {
     capture_device: SharedText,
     playout_device: SharedText,
     loopback_device: SharedText,
-    wants_broadcast: bool,
+    broadcasting: bool,
     sending: HashSet<NodeId>,
-    send_pending: HashSet<NodeId>,
-    stop_pending: HashSet<NodeId>,
-    send_failed: HashMap<NodeId, String>,
+    // A reconnect can replace the session without the node ever disappearing
+    // from peers(). Each new session needs its own OPEN_STREAM.
+    send_attempts: HashMap<NodeId, u64>,
     connect_pending: HashSet<String>,
     disconnect_pending: HashSet<NodeId>,
     loopback: Option<LoopbackRun>,
@@ -607,13 +607,6 @@ struct Service {
     notice: String,
     selftest: Option<SelfTest>,
     evidence: Option<EvidenceWriter>,
-}
-
-/// Default broadcast state from persisted `broadcastPaused`: missing/false means
-/// broadcast is armed automatically (`wants_broadcast = true`); a saved manual
-/// pause keeps it paused across service restarts and new connections.
-fn initial_wants_broadcast(core_dir: &Path) -> bool {
-    !settings::read_broadcast_paused(core_dir)
 }
 
 impl Service {
@@ -631,7 +624,6 @@ impl Service {
         let peer_policies: HashMap<_, _> = settings::read_peer_jitter_policies(&data_dir)
             .into_iter()
             .collect();
-        let wants_broadcast = initial_wants_broadcast(&data_dir);
         Self {
             snapshot,
             data_dir,
@@ -650,13 +642,9 @@ impl Service {
             capture_device: Arc::new(Mutex::new(String::new())),
             playout_device: Arc::new(Mutex::new(String::new())),
             loopback_device: Arc::new(Mutex::new(String::new())),
-            // 默认连接后自动广播（broadcastPaused 缺失/损坏时为 false）；
-            // 用户手动暂停后持久化为 true，重启后保持暂停、新连接不自动恢复。
-            wants_broadcast,
+            broadcasting: true,
             sending: HashSet::new(),
-            send_pending: HashSet::new(),
-            stop_pending: HashSet::new(),
-            send_failed: HashMap::new(),
+            send_attempts: HashMap::new(),
             connect_pending: HashSet::new(),
             disconnect_pending: HashSet::new(),
             loopback: None,
@@ -677,11 +665,11 @@ impl Service {
         rollog::info(
             "service",
             &format!(
-                "starting engine: node={:?} data_dir={} default_jitter_max_ms={} broadcast_armed={} codec={:?} requested_port={}",
+                "starting engine: node={:?} data_dir={} default_jitter_max_ms={} broadcasting={} codec={:?} requested_port={}",
                 self.node_name,
                 self.data_dir.display(),
                 DEFAULT_JITTER_MAX_MS,
-                self.wants_broadcast,
+                self.broadcasting,
                 self.codec_summary,
                 self.requested_port
             ),
@@ -691,15 +679,6 @@ impl Service {
             self.phase_error(format!("创建身份目录失败：{error}"));
             return;
         }
-        let capture = capture_factory_windows(
-            Arc::clone(&self.capture_meter),
-            Arc::clone(&self.capture_device),
-        );
-        let playout = playout_factory_windows(
-            Arc::clone(&self.playout_meter),
-            Arc::clone(&self.playout_device),
-            1.0,
-        );
         let ports: Vec<u16> = if self.requested_port == 0 {
             vec![0]
         } else {
@@ -712,8 +691,18 @@ impl Service {
             config.codec = codec_config();
             // 新对端默认延迟优先 120 ms；每通道的设置由 peer policy 独立同步与持久化。
             config.jitter_max_ms = DEFAULT_JITTER_MAX_MS;
-            config.capture = capture.clone();
-            config.playout = playout.clone();
+            if self.broadcasting {
+                config.capture = capture_factory_windows(
+                    Arc::clone(&self.capture_meter),
+                    Arc::clone(&self.capture_device),
+                );
+            } else {
+                config.playout = playout_factory_windows(
+                    Arc::clone(&self.playout_meter),
+                    Arc::clone(&self.playout_device),
+                    1.0,
+                );
+            }
             match Engine::start(config).await {
                 Ok(engine) => {
                     let actual_port = engine.local_addr().port();
@@ -730,7 +719,6 @@ impl Service {
                             ),
                         );
                     }
-                    let _accept = engine.spawn_accept_loop();
                     let info = engine.info();
                     rollog::info(
                         "service",
@@ -742,7 +730,8 @@ impl Service {
                             self.codec_summary
                         ),
                     );
-                    if info.caps.contains(Caps::CAN_SEND) {
+                    if self.broadcasting && info.caps.contains(Caps::CAN_SEND) {
+                        let _accept = engine.spawn_accept_loop();
                         let beacon = DiscoveryBeacon::new(
                             info.id.short(),
                             info.name.clone(),
@@ -766,15 +755,20 @@ impl Service {
                                 );
                             }
                         }
-                    }
-                    match Browser::start(Some(info.id.short())) {
-                        Ok(browser) => {
-                            self.browser = Some(browser);
-                            rollog::info("discovery", "browser started");
-                        }
-                        Err(error) => {
-                            rollog::warn("discovery", &format!("browser failed: {error}"));
-                            append_notice(&mut self.notice, format!("局域网发现不可用：{error}"));
+                    } else if !self.broadcasting {
+                        engine.refuse_incoming();
+                        match Browser::start(Some(info.id.short())) {
+                            Ok(browser) => {
+                                self.browser = Some(browser);
+                                rollog::info("discovery", "browser started");
+                            }
+                            Err(error) => {
+                                rollog::warn("discovery", &format!("browser failed: {error}"));
+                                append_notice(
+                                    &mut self.notice,
+                                    format!("局域网发现不可用：{error}"),
+                                );
+                            }
                         }
                     }
                     self.engine = Some(engine);
@@ -797,29 +791,62 @@ impl Service {
         self.last_error = message;
     }
 
-    fn handle_command(&mut self, command: Command, internal_tx: &UnboundedSender<Internal>) {
-        match command {
-            Command::SetBroadcast(on) => {
-                rollog::info(
-                    "shell",
-                    &format!("broadcast armed={on}; persisting broadcastPaused={}", !on),
-                );
-                self.wants_broadcast = on;
-                self.send_failed.clear();
-                if let Err(error) = settings::set_broadcast_paused(&self.data_dir, !on) {
-                    rollog::error(
-                        "settings",
-                        &format!("persist broadcastPaused failed: {error}"),
-                    );
-                    self.last_error = format!("保存广播暂停状态失败：{error}");
-                } else {
-                    self.last_error.clear();
-                }
+    async fn select_role(&mut self, requested: &mut watch::Receiver<bool>) {
+        let broadcasting = *requested.borrow_and_update();
+        if self.broadcasting == broadcasting && self.engine.is_some() {
+            return;
+        }
+        // Retire the endpoint too. A pending connect or the receiver's reconnect
+        // supervisor can otherwise finish dialing after switching to broadcast.
+        self.engine_generation += 1;
+        self.broadcasting = broadcasting;
+        store_snapshot(
+            &self.snapshot,
+            CoreSnapshot {
+                phase: "restarting".into(),
+                broadcasting,
+                updated_unix_ms: unix_ms(),
+                ..CoreSnapshot::default()
+            },
+        );
+        shutdown_service(self).await;
+        self.capture_meter.reset();
+        self.playout_meter.reset();
+        self.loopback_meter.reset();
+        for device in [
+            &self.capture_device,
+            &self.playout_device,
+            &self.loopback_device,
+        ] {
+            if let Ok(mut label) = device.lock() {
+                label.clear();
             }
-            Command::SetPeerJitterPriority { .. } => {
-                // Handled by the async arm in `run_service` (needs engine await).
+        }
+        self.connect_pending.clear();
+        self.disconnect_pending.clear();
+        self.send_attempts.clear();
+        self.seeded_peers.clear();
+        self.loopback_pending = false;
+        self.loopback_stopping = false;
+        self.loopback_phase = "off".into();
+        self.loopback_error.clear();
+        self.last_error.clear();
+        self.notice.clear();
+        // Several clicks can arrive while the old endpoint is draining. Only
+        // start the latest role and consume all intermediate requests at once.
+        self.broadcasting = *requested.borrow_and_update();
+        self.start_engine().await;
+    }
+
+    async fn handle_command(&mut self, command: Command, internal_tx: &UnboundedSender<Internal>) {
+        match command {
+            Command::SetPeerJitterPriority { peer_id, priority } => {
+                self.set_peer_jitter_priority(peer_id, priority).await;
             }
             Command::Connect(text) => {
+                if self.broadcasting {
+                    return;
+                }
                 let addr = match parse_connect_addr(&text) {
                     Ok(addr) => addr,
                     Err(error) => {
@@ -898,7 +925,11 @@ impl Service {
     }
 
     fn begin_loopback(&mut self, internal_tx: &UnboundedSender<Internal>) {
-        if self.loopback.is_some() || self.loopback_pending || self.loopback_stopping {
+        if !self.broadcasting
+            || self.loopback.is_some()
+            || self.loopback_pending
+            || self.loopback_stopping
+        {
             return;
         }
         let Some(engine) = self.engine.clone() else {
@@ -938,9 +969,6 @@ impl Service {
         self.loopback_phase = "stopping".into();
         rollog::info("loopback", "stopping local loopback peer");
         self.sending.remove(&run.peer_on_main);
-        self.send_pending.remove(&run.peer_on_main);
-        self.stop_pending.remove(&run.peer_on_main);
-        self.send_failed.remove(&run.peer_on_main);
         let Some(engine) = self.engine.clone() else {
             self.loopback_stopping = false;
             self.loopback_phase = "error".into();
@@ -966,7 +994,6 @@ impl Service {
         let stale = match &event {
             Internal::ConnectDone { generation, .. }
             | Internal::SendStarted { generation, .. }
-            | Internal::SendStopped { generation, .. }
             | Internal::DisconnectDone { generation, .. }
             | Internal::LoopbackStarted { generation, .. }
             | Internal::LoopbackStopped { generation, .. } => *generation != self.engine_generation,
@@ -999,31 +1026,27 @@ impl Service {
                     }
                 }
             }
-            Internal::SendStarted { peer, result, .. } => {
-                self.send_pending.remove(&peer);
+            Internal::SendStarted {
+                peer,
+                session,
+                result,
+                ..
+            } => {
+                if self.send_attempts.get(&peer) != Some(&session) {
+                    return;
+                }
                 match result {
                     Ok(()) => {
                         rollog::info("stream", &format!("started sending to {}", peer.short()));
                         self.sending.insert(peer);
-                        self.send_failed.remove(&peer);
                     }
                     Err(error) => {
                         rollog::warn(
                             "stream",
                             &format!("start sending to {} failed: {error}", peer.short()),
                         );
-                        self.send_failed.insert(peer, error.clone());
                         self.last_error = format!("开始广播失败：{error}");
                     }
-                }
-            }
-            Internal::SendStopped { peer, result, .. } => {
-                self.stop_pending.remove(&peer);
-                self.sending.remove(&peer);
-                rollog::info("stream", &format!("stopped sending to {}", peer.short()));
-                if let Err(error) = result {
-                    rollog::warn("stream", &format!("stop sending failed: {error}"));
-                    self.last_error = format!("停止发送失败：{error}");
                 }
             }
             Internal::DisconnectDone { peer, result, .. } => {
@@ -1032,9 +1055,7 @@ impl Service {
                     Ok(_) => {
                         rollog::info("connect", &format!("disconnected {}", peer.short()));
                         self.sending.remove(&peer);
-                        self.send_pending.remove(&peer);
-                        self.stop_pending.remove(&peer);
-                        self.send_failed.remove(&peer);
+                        self.send_attempts.remove(&peer);
                     }
                     Err(error) => {
                         rollog::warn("connect", &format!("disconnect failed: {error}"));
@@ -1130,9 +1151,7 @@ impl Service {
         let peers = engine.peers();
         let live: HashSet<NodeId> = peers.iter().map(|peer| peer.id).collect();
         self.sending.retain(|id| live.contains(id));
-        self.send_pending.retain(|id| live.contains(id));
-        self.stop_pending.retain(|id| live.contains(id));
-        self.send_failed.retain(|id, _| live.contains(id));
+        self.send_attempts.retain(|id, _| live.contains(id));
         // Restore persisted per-peer jitter policies once per connection: the
         // engine only adopts a saved record when it is strictly newer by LWW,
         // then announces it to the remote peer. On reconnect the peer id
@@ -1159,54 +1178,41 @@ impl Service {
                 });
             }
         }
-        let loopback_id = self.loopback.as_ref().map(|run| run.peer_on_main);
-
+        if !self.broadcasting {
+            return;
+        }
         for peer in &peers {
-            if Some(peer.id) == loopback_id {
+            // The local loopback check opens its own outbound stream.
+            if peer.initiated_locally
+                || !peer.state.is_streaming()
+                || self.disconnect_pending.contains(&peer.id)
+            {
                 continue;
             }
-            let desired = self.wants_broadcast && peer.state.is_streaming();
-            if desired {
-                if !self.sending.contains(&peer.id)
-                    && !self.send_pending.contains(&peer.id)
-                    && !self.stop_pending.contains(&peer.id)
-                    && !self.send_failed.contains_key(&peer.id)
-                {
-                    self.send_pending.insert(peer.id);
-                    let engine = Arc::clone(&engine);
-                    let tx = internal_tx.clone();
-                    let id = peer.id;
-                    let generation = self.engine_generation;
-                    tokio::spawn(async move {
-                        let result = engine
-                            .start_send(id)
-                            .await
-                            .map_err(|error| error.to_string());
-                        let _ = tx.send(Internal::SendStarted {
-                            generation,
-                            peer: id,
-                            result,
-                        });
-                    });
-                }
-            } else if self.sending.contains(&peer.id) && !self.stop_pending.contains(&peer.id) {
-                self.stop_pending.insert(peer.id);
-                let engine = Arc::clone(&engine);
-                let tx = internal_tx.clone();
-                let id = peer.id;
-                let generation = self.engine_generation;
-                tokio::spawn(async move {
-                    let result = engine
-                        .stop_send(id)
-                        .await
-                        .map_err(|error| error.to_string());
-                    let _ = tx.send(Internal::SendStopped {
-                        generation,
-                        peer: id,
-                        result,
-                    });
-                });
+            let id = peer.id;
+            let Some(session) = engine.session_generation(id) else {
+                continue;
+            };
+            if self.send_attempts.get(&id) == Some(&session) {
+                continue;
             }
+            self.send_attempts.insert(id, session);
+            self.sending.remove(&id);
+            let engine = Arc::clone(&engine);
+            let tx = internal_tx.clone();
+            let generation = self.engine_generation;
+            tokio::spawn(async move {
+                let result = engine
+                    .start_broadcast(session)
+                    .await
+                    .map_err(|error| error.to_string());
+                let _ = tx.send(Internal::SendStarted {
+                    generation,
+                    session,
+                    peer: id,
+                    result,
+                });
+            });
         }
     }
 
@@ -1294,17 +1300,17 @@ impl Service {
             .into(),
             node_name: self.node_name.clone(),
             codec_summary: self.codec_summary.clone(),
-            capture_backend: if cfg!(windows) {
+            capture_backend: if self.broadcasting && cfg!(windows) {
                 "wasapi-loopback".into()
             } else {
                 "none".into()
             },
-            playout_backend: if cfg!(windows) {
+            playout_backend: if !self.broadcasting && cfg!(windows) {
                 "wasapi-render".into()
             } else {
                 "none".into()
             },
-            broadcasting: self.wants_broadcast,
+            broadcasting: self.broadcasting,
             error: self.last_error.clone(),
             notice: self.notice.clone(),
             updated_unix_ms: unix_ms(),
@@ -1456,9 +1462,10 @@ impl Service {
                 .iter()
                 .filter(|peer| peer.streaming && !peer.is_loopback)
                 .count() as u32;
-            next.receiving = peers
-                .iter()
-                .any(|peer| peer.streaming && !peer.sending && !peer.is_loopback);
+            next.receiving = !self.broadcasting
+                && peers.iter().any(|peer| {
+                    peer.streaming && peer.negotiated_frame_ms > 0 && !peer.is_loopback
+                });
             let loopback_streaming = peers
                 .iter()
                 .any(|peer| peer.is_loopback && peer.streaming && peer.sending);
@@ -1701,6 +1708,7 @@ async fn shutdown_service(service: &mut Service) -> (u64, String) {
 
 async fn run_service(
     mut command_rx: UnboundedReceiver<Command>,
+    mut role_rx: watch::Receiver<bool>,
     snapshot: Arc<Mutex<CoreSnapshot>>,
 ) {
     let (internal_tx, mut internal_rx) = unbounded_channel::<Internal>();
@@ -1713,6 +1721,7 @@ async fn run_service(
             crate::paths::core_log_file().display()
         ),
     );
+    service.broadcasting = *role_rx.borrow_and_update();
     service.start_engine().await;
     service.tick(&internal_tx);
     service.refresh_snapshot();
@@ -1721,6 +1730,9 @@ async fn run_service(
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            biased;
+            // Apply role changes before handling a connect from the new tab.
+            Ok(()) = role_rx.changed() => service.select_role(&mut role_rx).await,
             command = command_rx.recv() => {
                 match command {
                     Some(Command::Shutdown(reply)) => {
@@ -1747,10 +1759,7 @@ async fn run_service(
                         });
                         break;
                     }
-                    Some(Command::SetPeerJitterPriority { peer_id, priority }) => {
-                        service.set_peer_jitter_priority(peer_id, priority).await;
-                    }
-                    Some(command) => service.handle_command(command, &internal_tx),
+                    Some(command) => service.handle_command(command, &internal_tx).await,
                     None => break,
                 }
             }
@@ -1812,22 +1821,70 @@ mod tests {
         );
     }
 
-    #[test]
-    fn broadcast_defaults_to_armed_and_honors_persisted_pause() {
-        let dir = std::env::temp_dir().join(format!(
-            "audiolink-nsh-broadcast-default-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+    #[tokio::test]
+    async fn broadcast_waits_for_inbound_sessions_and_opens_audio_on_each_connection() {
+        use audiolink_audio::{NullPlayout, SyntheticCapture};
+
+        let dir = std::env::temp_dir().join(format!("audiolink-nsh-role-{}", std::process::id()));
+        let mut service = Service::new(Arc::new(Mutex::new(CoreSnapshot::default())));
+        service.data_dir = dir.clone();
+        service.requested_port = 0;
+        let mut host = EngineConfig::new("host", dir.join("host"));
+        host.listen = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        host.capture = Some(Arc::new(|| Ok(Box::new(SyntheticCapture::new(10, 440.0)?))));
+        let engine = Engine::start(host).await.unwrap();
+        let _accept = engine.spawn_accept_loop();
+        service.engine = Some(engine.clone());
+        let (tx, mut rx) = unbounded_channel();
+        let mut listener = EngineConfig::new("listener", dir.join("listener"));
+        listener.listen = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        listener.playout = Some(Arc::new(|| Ok(Box::new(NullPlayout::new(60)))));
+        let receiver = Engine::start(listener).await.unwrap();
+
+        assert!(service.broadcasting);
+        service
+            .handle_command(Command::Connect(receiver.local_addr().to_string()), &tx)
+            .await;
+        assert!(service.connect_pending.is_empty());
+
+        for _ in 0..2 {
+            let id = receiver.connect(engine.local_addr()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    service.reconcile(&tx);
+                    while let Ok(event) = rx.try_recv() {
+                        service.handle_internal(event);
+                    }
+                    if !service.sending.is_empty() && receiver.negotiated_frame_ms(id).is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            receiver.disconnect(id).await.unwrap();
+        }
+        receiver.shutdown().await;
+        let (role, mut requested) = watch::channel(false);
+        service.select_role(&mut requested).await;
+        assert!(service.browser.is_some() && service.advertiser.is_none());
+        assert!(service.sending.is_empty());
         assert!(
-            initial_wants_broadcast(&dir),
-            "缺少 broadcastPaused 时默认自动广播"
+            !service
+                .engine
+                .as_ref()
+                .unwrap()
+                .info()
+                .caps
+                .contains(Caps::CAN_SEND)
         );
-        settings::set_broadcast_paused(&dir, true).unwrap();
-        assert!(!initial_wants_broadcast(&dir), "持久化暂停后重启仍保持暂停");
-        settings::set_broadcast_paused(&dir, false).unwrap();
-        assert!(initial_wants_broadcast(&dir), "恢复广播后持久化为未暂停");
-        let _ = std::fs::remove_dir_all(&dir);
+        role.send_replace(true);
+        service.select_role(&mut requested).await;
+        assert!(service.browser.is_none());
+        assert_eq!(service.advertiser.is_some(), cfg!(windows));
+        shutdown_service(&mut service).await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn stats(

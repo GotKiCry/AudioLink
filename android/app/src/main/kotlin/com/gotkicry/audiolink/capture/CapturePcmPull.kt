@@ -44,6 +44,10 @@ class CapturePcmPull(
      */
     private var scratch = FloatArray(0)
 
+    /** 静音时仍以原节拍消费环，取消静音后不会发出积压的旧声音。 */
+    @Volatile
+    var muted = false
+
     /** 拉取次数（诊断）。 */
     var readCalls: Long = 0L
         private set
@@ -83,6 +87,7 @@ class CapturePcmPull(
         }
 
         val out = ByteArray(got * 4)
+        if (muted) return out
         ByteBuffer.wrap(out)
             .order(ByteOrder.LITTLE_ENDIAN)
             .asFloatBuffer()

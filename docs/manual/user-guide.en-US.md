@@ -34,18 +34,14 @@ telemetry leaves your machines.
 ## 3. First run: three steps
 
 1. **Put both devices on the same LAN** (same Wi-Fi, or the same router with a cable).
-2. **Choose the host on the receiver**: select the computer under "Local hosts" on your phone. On another PC,
-   first expand "Listen to another device". The host usually appears within a few seconds of opening AudioLink.
-   If it is missing, enter its displayed address manually, such as `192.168.1.23:58290`.
-   **The host enters no address**; it waits for the receiver to connect.
+2. **Choose the host on the receiver.** Open Receive, tap **Switch to Receive** if prompted, then select a broadcasting device. On Android, tap + to enter an address such as `192.168.1.23:58290` manually.
 3. **Connect and go**: there is no pairing code and no approval step - pick the host on the receiver
    (or type its address) and the connection is established directly.
 
 > **The receiver connects to the host.** Choosing a host and entering a manual address both happen on the listening device.
 
-Hosts remain discoverable while streaming or paused. Offline hosts disappear after about 10 seconds.
-Android scans while the receiving entry is visible and the app is in the foreground. Backgrounding stops discovery, while existing audio connections continue.
-Choose "Refresh hosts" to clear old results and restart scanning. To make a phone discoverable as a host, select an audio source under "Send audio" and start its service. Phones used only as receivers are not listed as hosts.
+Only hosts advertise. Receivers browse for hosts and initiate connections. After a host stops advertising, its last entry expires in about 10 seconds.
+Android scans in the foreground in Receive mode. Backgrounding stops discovery while existing audio connections continue. Choose "Refresh hosts" to clear old results and restart scanning.
 If no host appears, check that both devices are on the same subnet, guest/client isolation is off, and Windows allows AudioLink on private networks.
 Discovery uses UDP 58280; audio connections use UDP 58290 by default. Manual address entry remains available.
 
@@ -59,10 +55,8 @@ Discovery uses UDP 58280; audio connections use UDP 58290 by default. Manual add
 > the network can connect to the AudioLink QUIC port (UDP 58290 by default) and is treated as a normal peer.
 > Whether audio starts by itself **differs between the two ends today**:
 >
-> - **Desktop**: "Start streaming automatically when a device connects" is **on** by default, so at the moment a
->   device connects, whatever this machine is playing may be sent to it. Turn that setting off if you do not want it.
-> - **Android**: streaming does **not** start by itself - you still have to tap "Start sending". This is the current
->   implementation and it differs from the desktop behaviour (see `docs/72-remove-pairing.md`).
+> - **Desktop** opens in Broadcast. Each receiver that connects automatically gets the PC's system audio. Switch to Receive to end the broadcast.
+> - **Android** opens in Receive. Open Broadcast, tap **Switch to Broadcast**, and select an audio source. Streaming starts for each connected receiver when the source is ready.
 >
 > Either way: do not expose the QUIC port on networks you do not trust.
 
@@ -72,32 +66,18 @@ Discovery uses UDP 58280; audio connections use UDP 58290 by default. Manual add
 
 | Goal | How |
 |---|---|
-| Send this device audio out | Broadcasting is armed by default: streaming starts automatically as soon as a device connects |
-| Pause / resume broadcast | The page button and tray menu show "Pause broadcast" while armed; pausing is remembered (stays paused after restart and new connections do not auto-resume); choose "Resume broadcast" to continue |
-| Set the other side volume | The volume slider (0-200%); changes ramp over about 200 ms |
-| Connect several devices | The desktop shell currently sends to one device at a time. Pause, then choose "Resume streaming" on another device row |
-| Receive | Nothing to do: playback starts when the other side starts streaming |
+| Send PC audio | Open Broadcast and select this PC on each receiver. Each incoming connection starts streaming automatically |
+| Receive audio | Open Receive and select a host. Playback begins when the host starts streaming |
+| End one connection | Choose Disconnect on the device row |
 | Per-device jitter policy | Choose on each connected device row: Latency first (default, 120 ms jitter cap) or Stability first (250 ms cap, steadier on weak Wi-Fi at the cost of higher latency). A change affects only that device, syncs to the other end automatically (both ends show the same state), never restarts the engine and leaves other devices untouched; saved per device identity across reconnects/restarts |
 
-The sidebar contains sharing controls and the audio source. The main area shows your address and connected devices.
-Expand "Listen to another device" to connect to another host. "Waiting for a device" means no audio is being sent;
-"Streaming audio" appears when sending begins. A manual pause applies to this sharing session: new connections,
-reconnections, and changes to the automatic streaming preference do not override it. Choose "Resume streaming" to continue.
-Restarting AudioLink uses your saved automatic streaming preference again. Audio source setup must finish
-before streaming starts. If startup fails, resolve the displayed error and retry.
+Audio continues while you browse any tab. To change modes, open the destination tab and select **Switch to Broadcast** or **Switch to Receive**. Switching ends the current connections. On Android, switching to Receive also stops audio capture.
 
 ---
 
 ## 5. Where the audio comes from (Windows capture)
 
-In "Audio source" in the sidebar you pick an **output device** (speakers / headphones / virtual sound card) - AudioLink
-captures what that device is currently playing.
-
-- "System default (used when streaming starts)" follows the current Windows default output;
-- Your player must send audio to **the same** device, otherwise AudioLink captures silence (for example if
-  the player uses exclusive mode or a different sound card);
-- Pause streaming to change sources; resuming uses the newly selected device;
-- After swapping headphones or a sound card, click "Refresh devices".
+AudioLink captures the default Windows output device when streaming starts. Set your player to the same output device.
 
 ---
 
@@ -105,10 +85,8 @@ captures what that device is currently playing.
 
 | Setting | What it does |
 |---|---|
-| **Stream automatically when a device connects** | On by default; turn off to start manually. Manual pause is independent of this preference |
 | **Interface language** | 中文 / English, applied immediately and remembered across restarts |
 | **Start on sign-in** | Launch with Windows |
-| **Reconnect to the last device on launch** | Only remembers addresses that **connected successfully**; failures stay silent and show a short status hint |
 
 **Closing the window does not quit the app** - AudioLink lives in the system tray (by design: it may still be
 feeding another room). To really quit: right-click the tray icon, then Quit.
@@ -226,5 +204,5 @@ unreliable on your network, simply retry later.
 
 - **Receive** opens by default. Enter the host address (or pick one from the discovered list) and the connection is made - there is no pairing code. Once connected, playback status and disconnect are shown; multiple devices can each be muted, volume-adjusted and disconnected.
 - **There is no master volume in the app**: use the phone's volume keys (media volume). The slider in the device row only changes how loud *that one host* is (0-200%) and leaves other apps alone.
-- **Send** shows this device's address, the listener control and audio source. Switching views does not start or stop audio; changing the capture source still restarts the service and interrupts sessions.
+- **Broadcast** lets you select the microphone or system audio and grant access. Each receiver starts listening automatically when it connects. Tap a device to view details, adjust its latency policy or disconnect it. Mute affects every receiver. Select Off to stop capture, end all connections and stop advertising.
 - **Settings** contains appearance, background activity, updates, open-source licences and collapsed diagnostics. Back returns through each page and preserves your address and scroll position.

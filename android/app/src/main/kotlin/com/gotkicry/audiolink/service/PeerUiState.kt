@@ -83,6 +83,13 @@ data class PeerUi(
     val playoutResets: Long = 0L,
     /** 该通道当前生效的接收抖动上限（ms）；0 = 未知。 */
     val jitterMaxMs: Int = 0,
+    val bufferLevelUs: Long = 0L,
+    val jitterP95Us: Long = 0L,
+    val plcCount: Long = 0L,
+    val lateDrops: Long = 0L,
+    val inboundSession: ULong? = null,
+    val broadcasting: Boolean = false,
+    val broadcastFailed: Boolean = false,
 )
 
 /**
@@ -144,6 +151,11 @@ data class PeerSnapshot(
     val playoutResets: Long = 0L,
     /** 该通道当前生效的接收抖动上限（ms）；0 = 未知。 */
     val jitterMaxMs: Int = 0,
+    val bufferLevelUs: Long = 0L,
+    val jitterP95Us: Long = 0L,
+    val plcCount: Long = 0L,
+    val lateDrops: Long = 0L,
+    val inboundSession: ULong? = null,
 )
 
 /**
@@ -222,6 +234,11 @@ object PeerStateMapper {
             queueHighWater = snapshot.queueHighWater,
             playoutResets = snapshot.playoutResets,
             jitterMaxMs = snapshot.jitterMaxMs,
+            bufferLevelUs = snapshot.bufferLevelUs,
+            jitterP95Us = snapshot.jitterP95Us,
+            plcCount = snapshot.plcCount,
+            lateDrops = snapshot.lateDrops,
+            inboundSession = snapshot.inboundSession,
         )
     }
 }

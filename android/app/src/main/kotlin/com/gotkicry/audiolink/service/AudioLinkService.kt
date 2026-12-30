@@ -42,8 +42,7 @@ import com.gotkicry.audiolink.core.localPeerGain
 import com.gotkicry.audiolink.core.peers
 import com.gotkicry.audiolink.core.setLocalPeerGain
 import com.gotkicry.audiolink.core.setPeerJitterPolicy
-import com.gotkicry.audiolink.core.startSend
-import com.gotkicry.audiolink.core.stopSend
+import com.gotkicry.audiolink.core.startBroadcast
 import com.gotkicry.audiolink.core.telemetry
 import com.gotkicry.audiolink.diagnostics.ProbeHub
 import java.io.FileDescriptor
@@ -100,21 +99,16 @@ class AudioLinkService : Service() {
 
         /** 目标地址（`192.168.1.5` 或 `192.168.1.5:58290`）。 */
         const val EXTRA_TARGET_ADDR = "target_addr"
-
-        /** 「已停止发送」的固定说法：与「已断开」严格区分（`stopSend` 只停流、保留连接）。 */
-        private const val STOPPED_SENDING_NOTE = "已停止发送（连接保持）"
+        private const val ACTION_SELECT_ROLE = "com.gotkicry.audiolink.action.SELECT_ROLE"
+        private const val EXTRA_SEND_MODE = "send_mode"
+        private const val ACTION_MUTE_SEND = "com.gotkicry.audiolink.action.MUTE_SEND"
+        private const val ACTION_REFRESH_NAME = "com.gotkicry.audiolink.action.REFRESH_NAME"
 
         /** 引擎就绪等待上限：超过就如实报错，不让用户对着「连接中…」干等。 */
         private const val ENGINE_READY_TIMEOUT_MS = 25_000L
 
         /** 就绪轮询间隔（引擎启动跨线程完成，靠状态位轮询，不另加同步原语）。 */
         private const val ENGINE_READY_POLL_MS = 50L
-
-        /** UI → 服务：开始向当前对端推流。 */
-        const val ACTION_START_SEND = "com.gotkicry.audiolink.action.START_SEND"
-
-        /** UI → 服务：停止推流（**保留连接** —— 内核 `Engine::stop_send` 的语义）。 */
-        const val ACTION_STOP_SEND = "com.gotkicry.audiolink.action.STOP_SEND"
 
         // ---- 按设备控制（接收端多设备：每台独立音量 / 静音 / 断开）----
 
@@ -144,7 +138,7 @@ class AudioLinkService : Service() {
         const val EXTRA_GAIN_PERMILLE = "gain_permille"
 
         /**
-         * UI 入口：连接一台电脑（发送方向）。
+         * UI 入口：接收端连接主机。
          *
          * 为什么这一族走 Intent 而不是 task-8 那种 `@Volatile` 标量：连接/推流是**离散动作**
          * （不是每拍下发的连续意图），必须在服务自己的线程与生命周期里执行 —— 同 [setCaptureSource]。
@@ -155,6 +149,22 @@ class AudioLinkService : Service() {
                     .setAction(ACTION_CONNECT)
                     .putExtra(EXTRA_TARGET_ADDR, addr),
             )
+        }
+
+        fun selectRole(context: Context, send: Boolean) {
+            context.startService(
+                Intent(context, AudioLinkService::class.java)
+                    .setAction(ACTION_SELECT_ROLE)
+                    .putExtra(EXTRA_SEND_MODE, send),
+            )
+        }
+
+        fun toggleSenderMute(context: Context) {
+            context.startService(Intent(context, AudioLinkService::class.java).setAction(ACTION_MUTE_SEND))
+        }
+
+        fun refreshDeviceName(context: Context) {
+            context.startService(Intent(context, AudioLinkService::class.java).setAction(ACTION_REFRESH_NAME))
         }
 
         /**
@@ -202,20 +212,6 @@ class AudioLinkService : Service() {
                     .setAction(ACTION_SET_PEER_JITTER_PRIORITY)
                     .putExtra(EXTRA_PEER_ID, peerIdHex)
                     .putExtra(EXTRA_JITTER_PRIORITY, priority.wire),
-            )
-        }
-
-        /** UI 入口：开始向当前对端推流。 */
-        fun startSend(context: Context) {
-            context.startService(
-                Intent(context, AudioLinkService::class.java).setAction(ACTION_START_SEND),
-            )
-        }
-
-        /** UI 入口：停止推流（连接保持不变）。 */
-        fun stopSend(context: Context) {
-            context.startService(
-                Intent(context, AudioLinkService::class.java).setAction(ACTION_STOP_SEND),
             )
         }
 
@@ -402,16 +398,12 @@ class AudioLinkService : Service() {
     // ---- 发送方向（本机 → 对端）----
 
     /** 发送方向的 UI 状态（连接 + 推流）。主线程读写（[onStartCommand] 与 [refreshState] 同线程）。 */
+    private var sendMode = false
     private var senderState = SenderUiState()
+    private val devicePreferences by lazy { DevicePreferences(applicationContext) }
+    private var projectionDenied = false
 
-    /**
-     * 本机的发送**意图**：最后一次 `startSend()` 成功、且还没 `stopSend()`。
-     *
-     * 为什么要单独记：内核没有「本机是否在推流」的直接查询（`peers()` 只给会话状态），
-     * 而「连着但暂时没数据」（采集等授权）时发帧数同样是 0 —— 用遥测反推会把它显示成
-     * 「没在发送」，与用户刚点的动作不符（口径见 [SenderStateMapper.isSending]）。
-     */
-    private var localSendStarted = false
+    private val broadcasts = BroadcastSessions()
 
     /**
      * 上一拍见到的**协商帧长**（ms）；null = 未协商。
@@ -433,10 +425,12 @@ class AudioLinkService : Service() {
     private val engineLifecycle = EngineLifecycle(
         queue = engineOperations,
         startEngine = {
+            val capture = captureArgument()
+            val playout = if (sendMode) null else pcmFeed
             withContext(Dispatchers.IO) {
                 engineStart(
                     EngineStartConfig(
-                        nodeName = Build.MODEL.orEmpty().ifBlank { "Android" },
+                        nodeName = devicePreferences.deviceName,
                         dataDir = filesDir.absolutePath,
                         listenPort = 0u,
                         // §13：把「这台设备具备哪些采集能力」告诉内核，由它带进握手协商 ——
@@ -449,8 +443,8 @@ class AudioLinkService : Service() {
                         // 壳侧用协商结果同步播放水位（见 [applyNegotiatedFrameWatermark]）。
                         jitterMaxMs = JitterPriority.DEFAULT.jitterMaxMs.toUInt(),
                     ),
-                    playout = pcmFeed,
-                    capture = captureArgument(),
+                    playout = playout,
+                    capture = capture,
                 )
             }
         },
@@ -490,7 +484,8 @@ class AudioLinkService : Service() {
     private val refreshTask = object : Runnable {
         override fun run() {
             refreshState()
-            if (player != null) {
+            // 广播端没有本地播放器，也要轮询新接入和重连的会话。
+            if (player != null || (sendMode && captureSelection != null)) {
                 mainHandler.postDelayed(this, UI_REFRESH_MS)
             }
         }
@@ -517,6 +512,7 @@ class AudioLinkService : Service() {
                 "ringOverflow=${s.ringOverflowFrames} ringUnderruns=${s.ringUnderruns} " +
                 "queued=${s.queuedFrames}/${s.queueTargetFrames} silence=${s.silenceFrames} " +
                 "capture=${s.captureSelection}/${s.captureState} " +
+                "broadcastTargets=${s.peers.count { it.broadcasting }} " +
                 "lastError=${s.lastError ?: "-"}",
         )
         writer.println(
@@ -596,7 +592,7 @@ class AudioLinkService : Service() {
      * 流断掉时 `negotiatedFrameMs` 会变回 null —— **不重置**（断流不是「换档」，没有理由动水位）。
      * 所以这里把 null **照实记进** [lastNegotiatedFrameMs] 而不是跳过：
      * 下一轮真的重新协商出结果时才会被认成「变化」。同时多流取首个非空值 —— 单对端是本项目
-     * 的常态（见 `startSend()` 的单对端兜底），多设备时"谁先在跑就跟随谁"是可预期的。
+     * 的常态，多设备时跟随首条已经协商的接收流。
      */
     private fun applyNegotiatedFrameWatermark() {
         val negotiated = peersState.peers.firstNotNullOfOrNull { it.negotiatedFrameMs }
@@ -618,6 +614,7 @@ class AudioLinkService : Service() {
             }
 
             ACTION_STOP_PLAYBACK -> {
+                if (sendMode) return START_STICKY
                 // 停止**接收**：播放器与引擎一起停（不听了就没必要继续占着网络与 CPU），
                 // 但服务保持常驻前台（通知还在，用户可再次启动）。
                 stopPlayback()
@@ -625,7 +622,28 @@ class AudioLinkService : Service() {
                 return START_STICKY
             }
 
+            ACTION_SELECT_ROLE -> {
+                val send = intent.getBooleanExtra(EXTRA_SEND_MODE, false)
+                if (sendMode != send) {
+                    sendMode = send
+                    captureSourceRequestPending = false
+                    // 销毁旧端点也会取消接收端的自动重连。广播页等选源后才启动带采集的引擎。
+                    stopEngine()
+                    if (send) {
+                        stopPlayback()
+                        updateForegroundTypes()
+                    } else {
+                        applyCaptureSource(null)
+                        startPlayback()
+                        startEngine()
+                    }
+                    refreshState()
+                }
+                return START_STICKY
+            }
+
             MediaProjectionRequestActivity.ACTION_CAPTURE_GRANTED -> {
+                if (!sendMode || captureSelection != CaptureSourceKind.SystemLoopback) return START_STICKY
                 // 内录授权成功。**必须先在前台服务里**（Android 14+ 要求取投影时已处于
                 // mediaProjection 类型的前台服务中），所以这里先幂等地刷一次前台类型位 ——
                 // 若服务本就在跑，重复 startForeground 是幂等更新。
@@ -636,15 +654,15 @@ class AudioLinkService : Service() {
             }
 
             MediaProjectionRequestActivity.ACTION_CAPTURE_DENIED -> {
+                if (!sendMode || captureSelection != CaptureSourceKind.SystemLoopback) return START_STICKY
                 startForegroundWithTypes()
                 handleCaptureDenied()
                 return START_STICKY
             }
 
             ACTION_SET_CAPTURE_SOURCE -> {
-                // 为什么这条走 Intent 而不是只在 [refreshState] 里消费标量：
-                // 播放刷新循环只在**播放器存在**时续期（见 [refreshTask]），
-                // 于是「没在播放时切换发送源」会卡住 —— 而那恰恰是内录最常见的用法（先把声音推出去）。
+                if (!sendMode) return START_STICKY
+                // 音源关闭时没有定时刷新，首次选源由 Intent 直接启动采集。
                 val raw = intent?.getStringExtra(EXTRA_CAPTURE_SOURCE)
                 val requested = raw?.let { name ->
                     CaptureSourceKind.entries.firstOrNull { it.name == name }
@@ -654,12 +672,12 @@ class AudioLinkService : Service() {
                 // 去 startForeground」—— 而那个位此刻已不该出现（投影尚未授权 / 已失效），
                 // 系统直接 SecurityException 把服务进程带走。`applyCaptureSource` 末尾自己会刷一次前台。
                 applyCaptureSource(requested)
-                startForegroundWithTypes()
                 refreshState()
                 return START_STICKY
             }
 
             ACTION_CONNECT -> {
+                if (sendMode) return START_STICKY
                 // 「连接主机」是一条完整动线：前台服务 →（引擎按需启动）→ 连接 →（对端推流后）播放。
                 // 这几步都幂等，所以用户只点一次 —— 不必先点另一个按钮把服务打开（真机评审 P0）。
                 startForegroundWithTypes()
@@ -669,15 +687,23 @@ class AudioLinkService : Service() {
                 return START_STICKY
             }
 
-            ACTION_START_SEND -> {
-                startForegroundWithTypes()
-                startSender()
+            ACTION_MUTE_SEND -> {
+                if (sendMode && captureSelection != null) {
+                    captureController.pull.muted = !captureController.pull.muted
+                    refreshState()
+                }
                 return START_STICKY
             }
 
-            ACTION_STOP_SEND -> {
-                startForegroundWithTypes()
-                stopSender()
+            ACTION_REFRESH_NAME -> {
+                // nodeName 只能在启动时传给内核。已连接或采集中时推迟到下一次正常启动。
+                if (engineStatus != null && engineStatus?.name != devicePreferences.deviceName &&
+                    peersState.peers.isEmpty() && !senderState.connecting &&
+                    captureSelection == null
+                ) {
+                    stopEngine()
+                    startEngine()
+                }
                 return START_STICKY
             }
 
@@ -713,7 +739,7 @@ class AudioLinkService : Service() {
             }
         }
         startForegroundWithTypes(getString(R.string.notif_starting))
-        startPlayback()
+        if (!sendMode) startPlayback()
         startEngine()
         return START_STICKY
     }
@@ -775,32 +801,9 @@ class AudioLinkService : Service() {
      */
     fun feedPcm(samples: FloatArray, frames: Int): Int = playoutRing.write(samples, frames)
 
-    /**
-     * 启动内核引擎（接收端）。
-     *
-     * **生命周期口径（Lead 裁决）：引擎跟随服务** —— 服务启 → 引擎启（开始监听 QUIC 端口），
-     * 服务停 → 引擎停。用户的显式动作是"启动服务"，"可被连接"是这个动作的自然结果；
-     * 反过来（等用户点连接才监听）会让 PC 端的连接尝试直接扑空。
-     *
-     * 参数口径：
-     * - `listenPort = 0` = 用内核默认端口（`audiolink-types::DEFAULT_QUIC_PORT = 58290`）——
-     *   刻意**不在 Kotlin 侧硬编码端口号**，避免与内核漂移；
-     * - `dataDir = filesDir`：证书 / 信任库落在应用私有目录（ADR-011）；
-     * - `capture`：**按当前发送源决定**（见 [captureArgument]）。「关闭」时传 `null` ——
-     *   这是合法状态：能力位只有 `CAN_RECEIVE`，UI 据此把发送入口置灰，而不是假装能发
-     *   （能力位由内核如实给出，Kotlin 侧不美化）；「内录 / 麦克风」时传 [captureController]
-     *   的 `PcmPull` 出口，采集线程由它托管。
-     *   ⚠️ `capture` 是**引擎启动参数**（内核 `engine_bridge` 在 start 时读），运行期换不了 ——
-     *   所以「关闭 ⇄ 非关闭」的切换必须重启引擎（判定见 [CaptureWiring.requiresEngineRestart]），
-     *   而「内录 ⇄ 麦克风」不需要（两者共用同一个出口）。
-     */
-    /**
-     * 引擎启动时该传给 `capture` 的东西：发送源关闭 → `null`（**合法状态**），否则给采集出口。
-     *
-     * 返回类型刻意不写出来：它是 FFI 生成物里的 `PcmPull`，而调用点只关心「有 / 无」。
-     */
+    /** FFI 只给有采集工厂的引擎发送 LAN 公告。接收模式始终传 null。 */
     private fun captureArgument() =
-        if (CaptureWiring.engineCaptureEnabled(captureSelection)) captureController.pull else null
+        if (sendMode && CaptureWiring.engineCaptureEnabled(captureSelection)) captureController.pull else null
 
     /**
      * 本机要向对端声明的**平台能力位**（§13）：内录按 API 门槛、麦克风按 manifest 声明。
@@ -843,44 +846,15 @@ class AudioLinkService : Service() {
     private fun applyCaptureSource(next: CaptureSourceKind?) {
         val previous = captureSelection
         captureSelection = next
+        projectionDenied = false
+        if (lastError == captureNotice) lastError = null
         // 用户重新选了源：上一次的「拒绝授权」提示到此为止（它已完成告知的职责）。
         captureNotice = null
 
-        if (CaptureWiring.requiresEngineRestart(previous, next) && engineStatus != null) {
-            // 引擎在跑且「要不要采集」变了 → 必须重启才能换掉 capture 参数；
-            // 走现成的 stopEngine/startEngine（各自带对端快照清理与发布权限检查）。
+        // FFI 在启动时固定采集工厂。关源时结束公告和入站会话，换源时复用同一采集出口。
+        if (CaptureWiring.requiresEngineRestart(previous, next)) {
             stopEngine()
-            startEngine()
-        }
-
-        // 推流中把采集源切到「关闭」：**先停流、再停采集**。
-        // 顺序反了会出现「采集已停、流还开着」的空窗 —— 对端会一直等一个永远不会到的流
-        // （它那边的播放环会一路欠载）。
-        // 注意：`stopSend()` 只停流、**保留连接与信任**（内核 `Engine::stop_send` 的语义），
-        // 所以文案是「已停止发送」而不是「已断开」。
-        if (SenderStateMapper.shouldStopSendOnCaptureChange(senderState.sending, next)) {
-            localSendStarted = false
-            // 把发送源切到「关闭」同样是明确的"别发了"：记入拒绝集合，这台设备本轮不再自动开始。
-            senderState = SenderStateMapper.afterManualStop(senderState)
-                .copy(sending = false, note = STOPPED_SENDING_NOTE)
-            engineScope.launch {
-                withContext(Dispatchers.IO) {
-                    try {
-                        stopSend()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (t: Throwable) {
-                        // 停流失败不阻断停采集：用户的意图是「别发了」，采集该停还是得停。
-                        senderState = senderState.copy(
-                            error = SenderStateMapper.noteForSendFailure(ffiCodeOf(t), ffiContextOf(t)),
-                        )
-                    }
-                }
-                captureController.stop()
-                refreshState()
-            }
-            updateForegroundTypes()
-            return
+            if (next != null) startEngine()
         }
 
         when (next) {
@@ -889,6 +863,9 @@ class AudioLinkService : Service() {
                 // 而投影其实已经不需要了）。
                 loopbackAuthorized = false
                 captureController.stop()
+                captureController.pull.muted = false
+                pendingProjection?.stop()
+                pendingProjection = null
             }
 
             CaptureSourceKind.Microphone -> {
@@ -903,6 +880,7 @@ class AudioLinkService : Service() {
             }
 
             CaptureSourceKind.SystemLoopback -> {
+                if (previous == CaptureSourceKind.Microphone) captureController.stop()
                 val projection = pendingProjection
                 if (projection != null) {
                     captureController.startLoopback(projection)
@@ -988,42 +966,40 @@ class AudioLinkService : Service() {
     private fun handleCaptureDenied() {
         pendingProjection = null
         loopbackAuthorized = false
-        captureNotice = "系统内录：未获授权，发送源保持关闭"
-        lastError = captureNotice
         applyCaptureSource(null)
+        projectionDenied = true
         refreshState()
     }
 
     // ---------------------------------------------------------------------------
-    // 发送方向（本机 → 对端）：连接与推流
+    // 接收端连接主机，广播端为入站会话开流
     // ---------------------------------------------------------------------------
 
-    /** 连接一台电脑（本机作为**发起方**）。 */
+    /** 只有接收端发起连接。 */
     private fun connectSender(addr: String) {
+        if (sendMode || senderState.connecting) return
         senderState = senderState.copy(
             targetAddr = addr,
+            receiveRequest = true,
+            connectFailure = "",
             connecting = true,
-            note = null,
             error = null,
-            // 用户主动发起新连接：上一次的断开提示退场（它还挂着，界面会自相矛盾）。
-            sessionDropped = false,
         )
+        refreshState()
         engineScope.launch {
-            // P0（真机评审）：点「连接主机」可能是什么都没启动过的第一次 —— 这里把服务该做的事
-            // 做完（拉起引擎并等它就绪）再连。用户不需要知道"服务/引擎"存在，也不需要先去找
-            // 另一个按钮把服务打开（那两个按钮本来就是同一件事）。
-            if (!awaitEngineReady()) {
-                if (!destroyed) {
-                    senderState = senderState.copy(
-                        connecting = false,
-                        error = "服务没能启动；请再试一次",
-                    )
-                }
+            startEngine()
+            val generation = engineLifecycle.generation
+            val ready = awaitEngineReady(generation)
+            if (destroyed || sendMode || !engineLifecycle.isCurrent(generation)) return@launch
+            if (!ready) {
+                senderState = senderState.copy(
+                    connecting = false,
+                    connectFailure = "service",
+                    error = "服务没能启动；请再试一次",
+                )
                 refreshState()
                 return@launch
             }
-            // 代次必须在**启动之后**取：startEngine() 会 ++generation（见 EngineLifecycle.start）。
-            val generation = engineLifecycle.generation
             val outcome = withContext(Dispatchers.IO) {
                 try {
                     Result.success(connect(addr))
@@ -1033,28 +1009,14 @@ class AudioLinkService : Service() {
                     Result.failure(t)
                 }
             }
-            // 早退也必须**收敛 connecting**：这条早退的含义是「引擎代次变了」= 本次连接请求已经作废
-            // （切发送源、启停服务都会 ++generation，见 EngineLifecycle）。不收敛的话 `connecting` 永远是
-            // true，而界面上输入框受 `enabled = !sender.connecting` 控制、按钮恒显示「连接中…」，
-            // 用户从此既改不了地址也点不动按钮 —— 只能重启服务（2026-09-18 真机定位：握手超时后再操作即锁死）。
-            if (destroyed) return@launch
-            if (!engineLifecycle.isCurrent(generation)) {
-                senderState = senderState.copy(connecting = false)
-                refreshState()
-                return@launch
-            }
+            // 切换角色时 stopEngine 已清理旧状态，过期回执不能覆盖新一轮连接。
+            if (destroyed || !engineLifecycle.isCurrent(generation)) return@launch
             outcome.fold(
                 onSuccess = { peer ->
-                    senderState = senderState.copy(
-                        connecting = false,
-                        peerIdShort = peer.idShort,
-                        peerState = peer.state,
-                        peerStateLabel = PeerStateMapper.stateLabel(peer.state),
-                        // 本机主动连出去 = 本机在当接收端：这条会话不参与「接入即推」。
-                        sessionInbound = false,
-                        note = null,
-                        error = null,
+                    devicePreferences.remember(
+                        RecentHost(peer.idShort, peer.name, peer.addr.ifBlank { addr }, System.currentTimeMillis()),
                     )
+                    senderState = senderState.copy(connecting = false, error = null)
                 },
                 onFailure = { error -> applyConnectFailure(error) },
             )
@@ -1207,11 +1169,9 @@ class AudioLinkService : Service() {
      *
      * 幂等：引擎已在跑时立即返回，不重启、不动已有会话。
      */
-    private suspend fun awaitEngineReady(): Boolean {
-        if (engineStatus != null) return true
-        startEngine()
+    private suspend fun awaitEngineReady(generation: Long): Boolean {
         val deadline = SystemClock.uptimeMillis() + ENGINE_READY_TIMEOUT_MS
-        while (engineStatus == null && SystemClock.uptimeMillis() < deadline) {
+        while (engineStatus == null && engineLifecycle.isCurrent(generation) && SystemClock.uptimeMillis() < deadline) {
             delay(ENGINE_READY_POLL_MS)
         }
         return engineStatus != null
@@ -1222,132 +1182,41 @@ class AudioLinkService : Service() {
      * 「握手已建、等用户回一个码」的中间态），所以失败一律落到 [SenderUiState.error]。
      */
     private fun applyConnectFailure(error: Throwable) {
+        val code = ffiCodeOf(error)
+        val detail = ffiContextOf(error)
         senderState = senderState.copy(
             connecting = false,
-            note = null,
-            error = SenderStateMapper.noteForConnectFailure(ffiCodeOf(error), ffiContextOf(error)),
+            connectFailure = when {
+                code == 1006 -> "limit"
+                code == 1008 && detail?.startsWith("connect timeout (") == true -> "timeout"
+                detail?.startsWith("invalid address ") == true -> "address"
+                else -> "failed"
+            },
+            error = SenderStateMapper.noteForConnectFailure(code, detail),
         )
     }
 
-    /** 开始推流。 */
-    private fun startSender() {
-        // 单对端语义的兜底：`startSend()` **不带 peer 参数**，内核按 `current_peer()`（优先 streaming、
-        // 否则第一个）选对端 —— 本机若同时还有一条入站会话，就可能发到错误的设备上。
-        // 宁可让用户看到一句人话，也不静默发错（见 [SenderStateMapper.sessionGate]）。
-        val gate = SenderStateMapper.sessionGate(senderState.peerIdShort, peersState.peers)
-        if (gate != SendGate.Allowed) {
-            senderState = senderState.copy(error = SenderStateMapper.gateNote(gate), note = null)
-            refreshState()
-            return
-        }
+    /** 每条入站会话独立开流。一次读取失败保留当前状态，避免给已推流的会话重复开流。 */
+    private fun updateBroadcasts(capture: CaptureState): List<PeerUi> {
+        if (!sendMode || engineStatus?.canSend != true || peersState.note != null) return peersState.peers
         val generation = engineLifecycle.generation
-        engineScope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                try {
-                    startSend()
-                    Result.success(Unit)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    Result.failure(t)
+        for (session in broadcasts.pendingStarts(peersState.peers, capture)) {
+            engineScope.launch {
+                val success = try {
+                    withContext(Dispatchers.IO) { startBroadcast(session) }
+                    true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    Log.w(TAG, "Broadcast to session $session failed", error)
+                    false
                 }
+                if (!engineLifecycle.isCurrent(generation)) return@launch
+                broadcasts.complete(session, success)
+                refreshState()
             }
-            if (destroyed || !engineLifecycle.isCurrent(generation)) return@launch
-            outcome.fold(
-                onSuccess = {
-                    localSendStarted = true
-                    senderState = senderState.copy(sending = true, note = null, error = null)
-                },
-                onFailure = { error ->
-                    localSendStarted = false
-                    senderState = senderState.copy(
-                        sending = false,
-                        error = SenderStateMapper.noteForSendFailure(ffiCodeOf(error), ffiContextOf(error)),
-                    )
-                },
-            )
-            refreshState()
         }
-    }
-
-    /**
-     * 停止推流。**只停流、不断连**。
-     *
-     * 依据：内核 `Engine::stop_send` 的文档原文是「关闭与对端的流（**保留连接与信任**）」，
-     * 它只发一条 `CLOSE_STREAM` 控制帧并停采集（`SessionCommand::CloseStream` 分支），
-     * 会话本身留在表里 —— 所以文案是「已停止发送」而不是「已断开」，用户再点一次就能继续。
-     */
-    private fun stopSender(note: String = STOPPED_SENDING_NOTE) {
-        localSendStarted = false
-        // 「接入即推」的礼貌规则：用户手动停过的设备，本轮一律不再自动开始。
-        // 记账发生在**这里**（用户动作入口）而不是自动路径里 —— 自动永远不能覆盖用户的选择。
-        senderState = SenderStateMapper.afterManualStop(senderState)
-            .copy(sending = false, note = note, error = null)
-        val generation = engineLifecycle.generation
-        engineScope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                try {
-                    stopSend()
-                    Result.success(Unit)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    Result.failure(t)
-                }
-            }
-            if (destroyed || !engineLifecycle.isCurrent(generation)) return@launch
-            outcome.onFailure { error ->
-                senderState = senderState.copy(
-                    error = SenderStateMapper.noteForSendFailure(ffiCodeOf(error), ffiContextOf(error)),
-                )
-            }
-            refreshState()
-        }
-    }
-
-    /**
-     * 会话状态同步：**内核是唯一权威**（判断本身与四条口径见 [SenderStateMapper.sessionAfterPeers]）。
-     *
-     * 判断搬去纯逻辑层是有代价换来的收益：它决定「当前会话是哪一条」，也就决定主机被接入之后
-     * 推流按钮能不能用 —— 而 Service 在 JVM 单测里跑不起来。留在这里的只有两件 Service 自己的事。
-     */
-    private fun syncSenderWithPeers() {
-        val next = SenderStateMapper.sessionAfterPeers(senderState, peersState.peers)
-        if (next == null) return
-        // localSendStarted 是 Service 私有的「本机点过开始推流」意图标记，纯逻辑层不持有它：
-        // 会话真的消失（登记过的对端不在表里了）时一并归零，免得下次连上还被当成"正在推流"。
-        if (next.peerIdShort == null && senderState.peerIdShort != null) localSendStarted = false
-        senderState = next
-    }
-
-    /**
-     * 「接入即推」：主机端有人连进来、且条件齐备时，替用户按下那颗「开始推流」。
-     *
-     * 为什么是**替用户按按钮**而不是另开一条旁路：走的还是 [startSender]（同一个入口、同一套门禁、
-     * 同一份错误处理），所以"自动"与"手动"在链路上完全同构，出问题的表现也一致 ——
-     * 不存在"手动能报错、自动悄悄失败"这种事。
-     *
-     * 五道判定条件全在 [SenderStateMapper.shouldAutoStartSend]（纯逻辑，单测逐条钉住）。
-     *
-     * ⚠️ 现状：这条路径在 Android 上**不会触发** —— 判定要求先观测到 `peerState == idle`，
-     * 而引擎的活会话状态从不报 `idle`（详见 [SenderStateMapper.shouldAutoStartSend] 的口径说明
-     * 与 docs/72 遗留项）。保留下面这个调用是照原样保留既有行为，不是本轮新增的自动推流。
-     * 这里只补一件它管不了的事：**先记账，再发起** —— `startSender()` 是异步的，从发起到
-     * `sending = true` 之间隔着几拍刷新，不先记账每一拍都会再触发一次。
-     *
-     * @param captureState 这一拍刚取到的采集状态（与 [refreshState] 里用的是同一次快照，不重复取）。
-     */
-    private fun maybeAutoStartSend(captureState: CaptureState) {
-        val wanted = SenderStateMapper.shouldAutoStartSend(
-            sender = senderState,
-            // 引擎在跑 = 有 LocalStatus（与 refreshState 里发布给 UI 的 engineRunning 同一判据）。
-            engineRunning = engineStatus != null,
-            captureSelection = captureSelection,
-            captureState = captureState,
-        )
-        if (!wanted) return
-        senderState = SenderStateMapper.afterAutoStartArmed(senderState)
-        startSender()
+        return peersState.peers.map { broadcasts.snapshot(it, capture) }
     }
 
     /** FFI 失败的错误码（`docs/03-protocol.md` §11 的数值）；非 FFI 异常返回 0。 */
@@ -1363,10 +1232,12 @@ class AudioLinkService : Service() {
     }
 
     private fun startEngine() {
+        if (sendMode && captureSelection == null) return
         engineLifecycle.start()
         // 引擎起来后立刻刷一次：把「引擎启动前登记的」发送源请求落地（[refreshState] 会消费标量请求），
         // 也让 UI 尽快看到 `engineRunning = true`（不必等下一拍）。
-        mainHandler.post { refreshState() }
+        mainHandler.removeCallbacks(refreshTask)
+        mainHandler.post(refreshTask)
     }
 
     /** 立即清除旧快照；底层停止进入进程级队列，不随服务销毁而取消。 */
@@ -1374,6 +1245,8 @@ class AudioLinkService : Service() {
         peersJob?.cancel()
         peersJob = null
         peersState = PeerUiState()
+        senderState = SenderUiState()
+        broadcasts.clear()
         engineLifecycle.stop()
     }
 
@@ -1465,6 +1338,7 @@ class AudioLinkService : Service() {
         mainHandler.removeCallbacks(refreshTask)
         player?.stop()
         player = null
+        playbackNote = ""
         playoutRing.clear()
         refreshState()
     }
@@ -1476,7 +1350,7 @@ class AudioLinkService : Service() {
         // 消费 UI 的发送源请求（请求式入口，见 companion 的 requestCaptureSource）。
         if (captureSourceRequestPending) {
             captureSourceRequestPending = false
-            applyCaptureSource(requestedCaptureSource)
+            if (sendMode) applyCaptureSource(requestedCaptureSource)
         }
 
         val snapshot = player?.stats()
@@ -1485,11 +1359,7 @@ class AudioLinkService : Service() {
         val captureNote = captureNotice
             ?: CaptureWiring.captureNote(captureSelection, captureSnapshot)
         val engine = engineStatus
-        // 发送方向：会话状态以 peersState.peers 为权威（同一拍里刚刷新，见 syncSenderWithPeers）。
-        syncSenderWithPeers()
-        // 「接入即推」必须排在会话同步**之后**：它依赖这一拍刚刷新的 peerIdShort / peerState。
-        maybeAutoStartSend(captureSnapshot.state)
-        val peerTable = peersState
+        val displayedPeers = updateBroadcasts(captureSnapshot.state)
 
         // 帧长联动：接收方向的协商结果可能刚确立或刚变化 —— 那会让水位默认值换一个值。
         // 必须排在下面那次下发**之前**：这是"重置默认值"的一次性落地，晚一拍的话
@@ -1515,6 +1385,7 @@ class AudioLinkService : Service() {
 
         _state.value = PlaybackUiState(
             serviceRunning = true,
+            sendMode = sendMode,
             playing = snapshot?.running ?: false,
             lowLatency = snapshot?.performanceMode == AudioTrack.PERFORMANCE_MODE_LOW_LATENCY,
             performanceMode = snapshot?.performanceMode ?: LowLatencyPlayer.PERFORMANCE_MODE_UNKNOWN,
@@ -1549,12 +1420,13 @@ class AudioLinkService : Service() {
             engineCanReceive = engine?.canReceive == true,
             engineCanSend = engine?.canSend == true,
             engineError = engineError,
-            peers = peerTable.peers,
-            peersNote = peerTable.note,
+            peers = displayedPeers,
+            peersNote = peersState.note,
 
             // ---- 发送采集（FR-06/07）----
             captureSelection = captureSelection,
             captureState = captureSnapshot.state,
+            projectionDenied = projectionDenied,
             captureAttempts = captureSnapshot.attempts,
             captureNote = captureNote,
             captureRingOverflowFrames = captureRing.overflowFrames,
@@ -1562,7 +1434,8 @@ class AudioLinkService : Service() {
 
             // ---- 发送方向（本机 → 对端）----
             sender = senderState.copy(
-                sending = SenderStateMapper.isSending(localSendStarted, senderState),
+                sending = displayedPeers.any { it.broadcasting },
+                muted = sendMode && captureController.pull.muted,
             ),
         )
 
@@ -1621,6 +1494,7 @@ class AudioLinkService : Service() {
                     snapshots = restoreAndPersistPeerPolicies(peers()).map { peer ->
                         PeerSnapshot(
                             idShort = peer.idShort,
+                            inboundSession = peer.inboundSession,
                             // 完整指纹：按设备控制（音量/断开）要传它，短码在多设备时可能撞车。
                             idHex = peer.idHex,
                             name = peer.name,
@@ -1631,6 +1505,10 @@ class AudioLinkService : Service() {
                             e2eLatencyUs = peer.telemetry.e2eLatencyUs.toLong(),
                             rttUs = peer.telemetry.rttUs.toLong(),
                             bitrateBps = peer.telemetry.bitrateBps.toLong(),
+                            bufferLevelUs = peer.telemetry.bufferLevelUs.toLong(),
+                            jitterP95Us = peer.telemetry.jitterP95Us.toLong(),
+                            plcCount = peer.telemetry.plcCount.toLong(),
+                            lateDrops = peer.telemetry.lateDrops.toLong(),
                             lossPct = peer.telemetry.lossPct,
                             // 协商帧长：UByte? -> Int? 的窄化就发生在这一行（离 FFI 最近的地方）。
                             // **不用 0 当哨兵**：null 与「0 ms」必须是两件事（见 PeerSnapshot 的注释）。

@@ -821,7 +821,7 @@ struct Inner {
     /// 发送端**（`Inner` 自己持着 `reconnect_tx`），`recv()` 便永不返回 —— 那个任务留在
     /// `TaskTracker` 里，`Engine::shutdown()` 的 `tasks.wait()` 就会一直等下去（实测：
     /// 验收测试在收尾处挂到超时，断言却已全绿）。
-    shutdown_notify: tokio::sync::Notify,
+    shutdown_notify: tokio_util::sync::CancellationToken,
 }
 
 impl Inner {
@@ -954,7 +954,7 @@ impl Engine {
                 tasks: Mutex::new(TaskTracker::new()),
                 listen_addr,
                 reconnect_tx,
-                shutdown_notify: tokio::sync::Notify::new(),
+                shutdown_notify: tokio_util::sync::CancellationToken::new(),
             }),
         });
         engine.spawn_reconnect_supervisor(reconnect_rx);
@@ -983,7 +983,7 @@ impl Engine {
                 // `Engine::shutdown()` 的 `tasks.wait()` 会一直等下去。所以同时等关闭通知。
                 let request = tokio::select! {
                     request = requests.recv() => request,
-                    () = engine.inner.shutdown_notify.notified() => break,
+                    () = engine.inner.shutdown_notify.cancelled() => break,
                 };
                 let Some(request) = request else { break };
                 let _ = engine
@@ -1748,8 +1748,12 @@ impl Engine {
     pub fn spawn_accept_loop(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let inner = Arc::clone(&self.inner);
         let spawned = self.inner.spawn(async move {
-            while !inner.shutdown.load(Ordering::Relaxed) {
-                match inner.endpoint.accept().await {
+            while let Some(result) = inner
+                .shutdown_notify
+                .run_until_cancelled(inner.endpoint.accept())
+                .await
+            {
+                match result {
                     Ok(connection) => {
                         let inner = Arc::clone(&inner);
                         let addr = connection.remote_addr();
@@ -1799,6 +1803,14 @@ impl Engine {
         }
     }
 
+    /// 接收模式与接受循环互斥。只拒绝入站握手，不为旧广播地址上的重拨创建会话。
+    pub fn refuse_incoming(&self) {
+        let inner = Arc::clone(&self.inner);
+        let _ = self
+            .inner
+            .spawn(async move { inner.endpoint.refuse_incoming().await });
+    }
+
     /// 主动连接（`docs/03-protocol.md` §5）：QUIC + 握手。
     ///
     /// 成功返回对端身份。无认证之后**连接成功即握手完成**（`HELLO` / `HELLO_ACK` 一次往返），
@@ -1820,9 +1832,10 @@ impl Engine {
     ) -> Result<NodeId, AudioLinkError> {
         let connection = self
             .inner
-            .endpoint
-            .connect(addr, "audiolink")
+            .shutdown_notify
+            .run_until_cancelled(self.inner.endpoint.connect(addr, "audiolink"))
             .await
+            .ok_or_else(|| AudioLinkError::bad_request("engine is stopping or stopped"))?
             .map_err(|e| net_error(&e))?;
         let peer_id = connection.peer_id().map_err(|e| net_error(&e))?;
 
@@ -1869,8 +1882,30 @@ impl Engine {
     /// 向已连接对端开流（发送方向）。
     /// 等采集设备与编码器初始化、OPEN_STREAM 写出后返回；不代表对端已开始播放。
     pub async fn start_send(&self, peer: NodeId) -> Result<(), AudioLinkError> {
+        self.start_send_on(self.session_handle(peer)?).await
+    }
+
+    /// 自动广播只向指定代次的入站会话开流。取到句柄后直接使用它的命令通道，
+    /// 避免同一设备重连时，旧请求和新请求都给新会话发送 OPEN_STREAM。
+    pub async fn start_broadcast(&self, generation: u64) -> Result<(), AudioLinkError> {
+        let session = self
+            .inner
+            .peers
+            .lock()
+            .map_err(|_| AudioLinkError::bad_request("peer table poisoned"))?
+            .values()
+            .find(|s| s.generation == generation && !s.initiated_locally)
+            .cloned()
+            .ok_or_else(|| AudioLinkError::no_peer("receiver session has ended"))?;
+        if !session.state.lock().is_ok_and(|state| state.is_streaming()) {
+            return Err(AudioLinkError::no_peer("receiver session is not ready"));
+        }
+        self.start_send_on(session).await
+    }
+
+    async fn start_send_on(&self, session: Arc<PeerSession>) -> Result<(), AudioLinkError> {
         let (ready_tx, ready_rx) = oneshot::channel();
-        self.send_command(peer, SessionCommand::StartSend(ready_tx))
+        self.send_to_session(&session, SessionCommand::StartSend(ready_tx))
             .await?;
         ready_rx.await.map_err(|_| {
             AudioLinkError::bad_request("session ended or is not ready to start capture")
@@ -1921,8 +1956,8 @@ impl Engine {
         let tasks = {
             let tasks = self.inner.tasks.lock().unwrap_or_else(|e| e.into_inner());
             self.inner.shutdown.store(true, Ordering::Relaxed);
-            // 叫醒重连监督任务：它不在任务表里自己做退出判定，只等这个通知（见 Inner 的字段文档）。
-            self.inner.shutdown_notify.notify_one();
+            // 同时唤醒尚未进入会话表的握手、重连监督和退避等待。
+            self.inner.shutdown_notify.cancel();
             tasks.close();
             tasks.clone()
         };
@@ -1950,23 +1985,20 @@ impl Engine {
         peer: NodeId,
         command: SessionCommand,
     ) -> Result<(), AudioLinkError> {
+        let session = self.session_handle(peer)?;
+        self.send_to_session(&session, command).await
+    }
+
+    async fn send_to_session(
+        &self,
+        session: &PeerSession,
+        command: SessionCommand,
+    ) -> Result<(), AudioLinkError> {
         if self.inner.shutdown.load(Ordering::Relaxed) {
             return Err(AudioLinkError::bad_request("engine is stopping or stopped"));
         }
-        let sender = {
-            let peers = self
-                .inner
-                .peers
-                .lock()
-                .map_err(|_| AudioLinkError::bad_request("peer table poisoned"))?;
-            peers
-                .get(&peer)
-                .ok_or_else(|| AudioLinkError::no_peer("unknown peer"))?
-                .commands
-                .clone()
-        };
-
-        sender
+        session
+            .commands
             .send(command)
             .await
             .map_err(|_| AudioLinkError::bad_request("session task is gone"))
@@ -5526,6 +5558,14 @@ async fn reconnect_once(engine: Arc<Engine>, request: ReconnectRequest) {
                     "reconnected peer identity does not match the session being restored",
                 ));
             }
+            // 主机明确拒绝接入时，结束原会话的重拨，避免稍后恢复广播时自行连回。
+            Ok(Err(error))
+                if matches!(error.code(), ErrorCode::NoPeer | ErrorCode::CapUnsupported) =>
+            {
+                request.session.apply(SessionEvent::ReconnectFailed);
+                request.session.set_state(SessionState::Failed);
+                return;
+            }
             Ok(Err(error)) => last_error = Some(error),
             Err(_) => {
                 // 800 ms 只是**外层 future** 的截止：`connect_inner` 在此之前已经
@@ -5537,7 +5577,10 @@ async fn reconnect_once(engine: Arc<Engine>, request: ReconnectRequest) {
             }
         }
 
-        tokio::time::sleep(backoff).await;
+        tokio::select! {
+            () = engine.inner.shutdown_notify.cancelled() => return,
+            () = tokio::time::sleep(backoff) => {}
+        }
         backoff = (backoff * 2).min(RECONNECT_BACKOFF_MAX);
     }
 

@@ -1,5 +1,16 @@
 # 81 · Native Shell（NSH）迁移 M2：Android 嵌入 NshView 与宿主通道
 
+> **2026-12-30 多设备广播**　宿主与内嵌 bundle 使用 `api: 4`，`role.select` 沿用 `send` 和 `receive`。每个 `peers[]` 提供 `broadcasting` 和 `broadcastFailed`，`sender.sending` 汇总是否有正在广播的会话。`sender.toggleMute` 作用于共享音源。旧的单目标字段及 `sender.startSend/stopSend` 命令已移除。Android 服务按 UniFFI `PeerView.inboundSession` 识别入站会话，采集就绪后调用 `startBroadcast`，重连获得新代次。代次仅用于本地调度，网络沿用 ALP/2 的 `OPEN_STREAM`。
+
+> **2026-12-30 角色切换**　宿主和内嵌 bundle 使用 `api: 3`。`role.select` 的 `role` 取 `send` 或 `receive`，`service.sendMode` 反映服务当前角色。发送端选源后通过已有采集工厂启动公告，关闭源或切到接收时停止公告并释放采集。接收端在前台搜索，`sender.connect` 只用于接收，`receive` 缺省为 true，显式 false 返回 `E_INVALID_ARGS`。进入设置或重建 Activity 时沿用服务角色。
+
+> **2026-12-29 Android 优化稿补充**　`audiolink.v1.state` 和 `audiolink.v1.command` 沿用通道名，请求与响应的 `api` 升为 **2**。Kotlin 宿主与 NSH bundle 随同一 APK 交付。
+>
+> - `sender.connect` 接受布尔参数 `receive`（默认 false）。接收页传 true，连接成功后按短指纹去重并置顶，缺少指纹时按地址去重。本地保存最近五项，在 `history[]` 提供 `id/name/addr/lastConnectedAt`（Unix 毫秒）。`history.clear` 清空记录。
+> - `settings.setDeviceName` 接受去除首尾空白后 1–24 字符的 `name`。持久化后 `host.deviceName` 立即更新。空闲时重启引擎刷新广播，使用中的会话沿用已有握手，`engine.name` 反映当前引擎的实际名称。
+> - `sender.toggleMute` 控制发送的 PCM 静音，`sender.muted` 反映实际状态。`sender.receiveRequest/connectFailure` 标记连接入口和结果（空串、`timeout`、`address`、`service`、`limit`、`failed`）。`capture.loopbackSupported/projectionDenied` 用于内录入口和重新授权。
+> - `peers[]` 增加 `bufferLevelUs/jitterP95Us/plcCount/lateDrops`，来自该路的 UniFFI 遥测。各路的音量、静音、延迟策略和断开命令使用完整指纹。
+
 > **2026-12-17 后续更新（历史事实保留）**：M2 记录的 `ShellPreference` 回退、`BuildConfig.NSH_SHELL_DEFAULT`、`shell.useLegacy` 与旧 Compose UI 已在同日删除，NSH 成为 Android 唯一 UI；host v1 通道其余命令与 `host.shell: "nsh"` 只读字段保留。详见 [`docs/86-android-ui-redesign.md`](86-android-ui-redesign.md)。
 >
 > 日期：2026-12-17　|　状态：M2（嵌入壳 + host v1 通道 + 真机验证）　|　范围：`android/`、`nsh/` 与本文；不改 `core/` 协议与 `desktop/`，不改根 `Cargo.toml`/`rust-toolchain.toml`/`.cargo/config.toml` 与现有 CI

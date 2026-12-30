@@ -18,7 +18,7 @@ async function waitSnapshot(
   throw new Error(`timed out waiting for the core snapshot: ${JSON.stringify(Core.snapshot())}`);
 }
 
-test("desktop console renders the real core state and toggles broadcast", async () => {
+test("desktop advertises only in Broadcast and discovers only in Receive", async () => {
   const app = await open("./App.tsx", {
     platform: "windows",
     width: 1100,
@@ -37,36 +37,33 @@ test("desktop console renders the real core state and toggles broadcast", async 
   expect(app.texts()).not.toContain("网络往返");
   expect(app.texts()).not.toContain("缓冲水位");
 
-  // Broadcasting is armed by default (broadcastPaused defaults to false). If an
-  // earlier manual run left the service paused, resume first to reach the armed state.
-  const initialBroadcasting = Core.snapshot().broadcasting;
-  if (!initialBroadcasting) {
-    await app.press("text:恢复广播");
-    await waitSnapshot((next) => next.broadcasting);
-  }
-  expect(Core.snapshot().broadcasting).toBe(true);
-  expect(Core.snapshot().broadcastTargets).toBe(0);
-  await app.waitFor("text:暂停广播");
-  expect(app.texts()).toContain("已开启广播 · 等待对端");
-
-  // Manual pause persists broadcastPaused=true and switches both page/tray labels.
-  await app.press("text:暂停广播");
-  await waitSnapshot((next) => !next.broadcasting);
-  await app.waitFor("text:恢复广播");
-  expect(app.texts()).toContain("未在广播");
+  expect(snapshot.broadcasting).toBe(true);
+  expect(snapshot.broadcastTargets).toBe(0);
+  expect(snapshot.discovered).toEqual([]);
+  await app.waitFor("text:已开启广播 · 等待对端");
   expect(app.texts()).not.toContain("暂停广播");
+  expect(app.texts()).not.toContain("恢复广播");
+  expect(app.texts()).not.toContain("发现的设备");
 
-  // Resume persists broadcastPaused=false and returns to the default armed state.
-  await app.press("text:恢复广播");
-  await waitSnapshot((next) => next.broadcasting);
-  await app.waitFor("text:暂停广播");
-  expect(app.texts()).toContain("已开启广播 · 等待对端");
+  await app.press("text:接收");
+  await app.waitFor("id:switch-to-receive");
+  expect(Core.snapshot().broadcasting).toBe(true);
+  expect(app.texts()).not.toContain("发现的设备");
+  await app.press("id:switch-to-receive");
+  await waitSnapshot((s) => s.phase === "running" && !s.broadcasting);
+  await app.waitFor("text:发现的设备");
+  expect(Core.snapshot().captureActive).toBe(false);
+  await app.press("text:设置");
+  await app.wait(350);
+  expect(Core.snapshot().broadcasting).toBe(false);
 
-  // Leave the service's persisted pause preference as it was before this test.
-  if (!initialBroadcasting) {
-    await app.press("text:暂停广播");
-    await waitSnapshot((next) => !next.broadcasting);
-  }
+  await app.press("text:广播");
+  await app.waitFor("id:switch-to-broadcast");
+  expect(Core.snapshot().broadcasting).toBe(false);
+  await app.press("id:switch-to-broadcast");
+  await waitSnapshot((s) => s.phase === "running" && s.broadcasting);
+  expect(Core.snapshot().discovered).toEqual([]);
+  expect(app.texts()).not.toContain("发现的设备");
 });
 
 test("per-device metric formatting uses each peer's own readings and dashes for missing", () => {
@@ -207,7 +204,7 @@ function makePeer(
 function makeSnapshot(peers: Peer[], overrides: Partial<Snapshot> = {}): Snapshot {
   return {
     phase: "running",
-    nodeName: "AudioLink · Test PC",
+    nodeName: "Test PC",
     nodeIdShort: "NODE0001",
     nodeIdHex: "NODE0001FFFF0001",
     platform: "win",
@@ -297,6 +294,7 @@ function stubCore(snapshot: Snapshot) {
   return {
     "audiolink-nsh-bridge": {
       "Core.start": null,
+      "Core.setBroadcast": null,
       "Core.snapshot": snapshot,
       "Core.logClient": null,
       "Core.updateFeedUrl": "",
@@ -543,7 +541,10 @@ test("compact receive view shows the incoming peer's own telemetry in a 2x2 grid
     modules: stubCore(snapshot),
   });
 
-  await app.waitFor("text:广播");
+  await app.waitFor("text:书房手机");
+  await app.press("text:广播");
+  await app.waitFor("id:switch-to-broadcast");
+  expect(app.texts()).toContain("切换后将停止播放并断开连接。");
   await app.press("text:接收");
   await app.waitFor("text:书房手机");
   const texts = app.texts();
@@ -694,14 +695,22 @@ test("compact phone layout switches between broadcast and receive with honest em
 
   await waitSnapshot((snapshot) => snapshot.phase === "running");
   expect(app.texts()).toContain("广播");
+  expect(app.texts()).not.toContain("暂停广播");
+  expect(app.texts()).not.toContain("发现的设备");
   expect(app.texts()).toContain("尚未连接设备");
+  await app.waitFor("text:已开启广播 · 等待对端");
 
   await app.press("text:接收");
+  await app.waitFor("id:switch-to-receive");
+  await app.press("id:switch-to-receive");
   await app.waitFor("text:未在接收");
+  expect(app.texts()).toContain("发现的设备");
   expect(app.texts()).toContain("等待主机开始广播");
   expect(app.texts()).toContain("未在接收");
 
   await app.press("text:广播");
+  await app.waitFor("id:switch-to-broadcast");
+  await app.press("id:switch-to-broadcast");
   await app.waitFor("text:本机回环验证");
   expect(app.texts()).toContain("尚未连接设备");
 });

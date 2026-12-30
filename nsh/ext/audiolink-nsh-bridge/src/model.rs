@@ -208,7 +208,7 @@ pub struct CoreSnapshot {
     pub capture_device: String,
     /// Playout endpoint description from the opened device, empty until opened.
     pub playout_device: String,
-    /// Whether the user armed broadcast (stays true while waiting for peers).
+    /// True in the broadcast role, including while waiting for receivers.
     pub broadcasting: bool,
     /// Whether the engine capture pipeline is currently active (frames may still be zero).
     pub capture_active: bool,

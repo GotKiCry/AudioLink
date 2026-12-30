@@ -48,6 +48,17 @@ class CapturePcmPullTest {
     }
 
     @Test
+    fun senderMuteDrainsAudioWithoutReplayingItOnUnmute() {
+        val ring = ring()
+        val pull = CapturePcmPull(ring)
+        ring.write(floatArrayOf(1f, 2f, 3f, 4f), 2)
+        pull.muted = true
+        assertEquals(listOf(0f, 0f), floats(pull.readPcm(2)))
+        pull.muted = false
+        assertEquals(listOf(3f, 4f), floats(pull.readPcm(2)))
+    }
+
+    @Test
     fun nonPositiveMaxSamplesReturnsEmpty() {
         val ring = ring()
         ring.write(floatArrayOf(1f, 2f), 1)

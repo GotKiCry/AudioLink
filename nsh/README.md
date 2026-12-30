@@ -68,7 +68,7 @@ installed product, while keeping the independent app id/display name
 (`com.gotkicry.audiolink`) and its data are never overwritten:
 
 - **Tray / background / single instance**: `Tray.set` icon, tooltip and menu
-  (`Show main window`, `Pause/Resume broadcast`, live status, `Quit`); closing
+  (`Show main window`, live status, `Quit`); closing
   the window hides it to the tray while the engine/audio keeps running;
   `singleInstance` + `Application.on("secondInstance")` brings the existing
   window forward and logs the second launch arguments.
@@ -121,10 +121,8 @@ installed product, while keeping the independent app id/display name
   restart, other devices unaffected) and sync over `SET_JITTER_POLICY`
   (`0x23`, LWW `(rev, origin NodeId)`), persisted per peer fingerprint in
   `core/settings.json` under `peerJitterPolicies` with legacy `jitterPriority`
-  / `lowLatency` ignored; see `docs/91-per-peer-jitter-policy.md`. Broadcast
-  defaults to armed and persists only the manual pause flag
-  (`broadcastPaused`); the main button and tray item show `Pause broadcast`
-  when armed and `Resume broadcast` when paused.
+  / `lowLatency` ignored. See `docs/91-per-peer-jitter-policy.md`. Windows starts
+  in Broadcast and ignores the old `broadcastPaused` preference.
 
 New optional environment variables (evidence/isolated runs):
 
@@ -159,7 +157,7 @@ host channel (`nsh/src/host.ts` ↔ `android/app/src/main/kotlin/com/gotkicry/au
   `jitterPriority`: `latency` / `stability`; no global `settings` object),
   capture, sender, real LAN discovery, update state and host notice.
   `service.lowLatency` remains as a read-only AudioTrack performance-mode status.
-- `audiolink.v1.command` — `service.start/stop`, `sender.connect/startSend/stopSend`,
+- `audiolink.v1.command` — `service.start/stop`, `role.select` (send/receive), `sender.connect`, `sender.toggleMute`,
   `capture.select` (off/microphone/systemLoopback), peer disconnect/mute/gain,
   `settings.setPeerJitterPriority` with `peerIdHex` and `priority:
   "latency" | "stability"` (live per-channel update + `SET_JITTER_POLICY` sync
@@ -169,7 +167,7 @@ host channel (`nsh/src/host.ts` ↔ `android/app/src/main/kotlin/com/gotkicry/au
   `discovery.refresh`. The former `shell.useLegacy` command was removed on
   2026-12-17 together with the legacy Compose UI; `host.shell: "nsh"` stays as
   a read-only v1 state field for wire compatibility.
-- Envelopes always carry `api: 1`; errors/timeouts/version mismatch surface as
+- Envelopes carry `api: 4`. The service reports its role in `service.sendMode`. Each inbound session starts automatically once capture is ready and reports `broadcasting` and `broadcastFailed` on its peer. Errors, timeouts and version mismatches surface as
   explicit UI error states (`nsh/src/host.ts`, `AndroidApp.tsx`).
 - `nsh.json` grants only `host: ["audiolink.*"]` (plus `windows: true` so the
   M1 desktop `App.tsx` still opens a `Window`).
@@ -207,13 +205,11 @@ provenance (official v0.10.0 `nsh-embed-android.zip`, SHA-256 recorded in
   LAN-discovered hosts, capture/playout meters and last errors all come from
   the running engine. Missing readings render as `—` or an honest empty state;
   there is no mock device or metric data.
-- **Real actions:** broadcasting is armed by default (`broadcastPaused` in
-  `core/settings.json` defaults to `false`): a newly streaming peer gets
-  `start_send` automatically without pressing Start; Pause broadcast persists
-  `broadcastPaused=true` and calls `stop_send`, Resume persists `false`
-  (paused state survives service restart and new connections stay paused until
-  the user resumes); Connect/Disconnect on peers; Receive screen shows inbound streams played
-  automatically through WASAPI output; Local loopback starts a real second
+- **Real actions** — Broadcast advertises this PC and starts sending system audio
+  on each incoming connection. Receive browses for hosts, connects to the selected
+  host and plays audio through WASAPI. Tab navigation preserves the active role
+  and sessions. The explicit switch button on the other tab changes roles and
+  ends the previous sessions. Local loopback starts a real second
   engine peer in-process (`WASAPI loopback capture → Opus → QUIC → WASAPI
   render at 2% attenuation`) for single-machine verification.
 - **Android scope in M1:** only the same core dependency graph is checked with

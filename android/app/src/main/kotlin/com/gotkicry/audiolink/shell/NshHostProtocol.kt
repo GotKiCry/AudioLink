@@ -5,6 +5,7 @@ import com.gotkicry.audiolink.capture.CaptureState
 import com.gotkicry.audiolink.service.JitterPriority
 import com.gotkicry.audiolink.service.LanDiscoveryState
 import com.gotkicry.audiolink.service.PlaybackUiState
+import com.gotkicry.audiolink.service.RecentHost
 import kotlin.math.roundToInt
 
 /**
@@ -13,8 +14,7 @@ import kotlin.math.roundToInt
  * 通道约定（对应 `nsh/AndroidApp.tsx` 的 `src/host.ts`）：
  * - 两个 host 函数名：`audiolink.v1.state`（拉全量状态快照）与 `audiolink.v1.command`
  *   （离散命令）；`nsh.json` 只授予 `audiolink.*`，不放开其它 host 函数。
- * - 每个请求带 `api: 1`；每个响应都是信封：
- *   `{ ok: true, api: 1, state? / result? }` 或 `{ ok: false, api: 1, error: { code, message } }`。
+ * - 每个请求和响应信封带 `api: 4`。通道名称固定，版本不一致时返回 E_API_VERSION。
  *   TSX 侧对 api 不匹配、`ETIMEDOUT`、`ERR_FEATURE_UNAVAILABLE_ON_PLATFORM` 与宿主错误码做显式分档。
  * - 所有值只用 String / Boolean / Int / Long / List / Map（**没有 null、没有 Double**），
  *   避免 JNI JSON 桥因空值或数值类型产生歧义；可选值用空串 / -1 / 0 哨兵并在此注明。
@@ -25,16 +25,18 @@ import kotlin.math.roundToInt
 object NshHostProtocol {
 
     /** 通道协议版本；任何破坏性字段变化都要 +1 并同步更新 `nsh/src/host.ts`。 */
-    const val API_VERSION = 1
+    const val API_VERSION = 4
 
     const val METHOD_STATE = "audiolink.v1.state"
     const val METHOD_COMMAND = "audiolink.v1.command"
 
     const val CMD_SERVICE_START = "service.start"
     const val CMD_SERVICE_STOP = "service.stop"
+    const val CMD_SELECT_ROLE = "role.select"
     const val CMD_SENDER_CONNECT = "sender.connect"
-    const val CMD_SENDER_START_SEND = "sender.startSend"
-    const val CMD_SENDER_STOP_SEND = "sender.stopSend"
+    const val CMD_SENDER_MUTE = "sender.toggleMute"
+    const val CMD_HISTORY_CLEAR = "history.clear"
+    const val CMD_DEVICE_NAME = "settings.setDeviceName"
     const val CMD_CAPTURE_SELECT = "capture.select"
     const val CMD_PEER_DISCONNECT = "peer.disconnect"
     const val CMD_PEER_SET_GAIN = "peer.setGain"
@@ -86,6 +88,9 @@ object NshHostProtocol {
         val update: UpdateSnapshot,
         val hostNotice: HostNotice?,
         val shell: String = "nsh",
+        val history: List<RecentHost> = emptyList(),
+        val deviceName: String = state.engineName,
+        val loopbackSupported: Boolean = true,
     )
 
     sealed interface CommandParse {
@@ -149,18 +154,38 @@ object NshHostProtocol {
         return when (name) {
             CMD_SERVICE_START,
             CMD_SERVICE_STOP,
-            CMD_SENDER_START_SEND,
-            CMD_SENDER_STOP_SEND,
+            CMD_SENDER_MUTE,
+            CMD_HISTORY_CLEAR,
             CMD_UPDATE_CHECK,
             CMD_UPDATE_DOWNLOAD,
             CMD_UPDATE_INSTALL,
             CMD_DISCOVERY_REFRESH,
             -> CommandParse.Valid(name, map)
 
+            CMD_SELECT_ROLE -> {
+                val role = map["role"]
+                if (role != "send" && role != "receive") {
+                    return CommandParse.Invalid("E_INVALID_ARGS", "role must be send or receive")
+                }
+                CommandParse.Valid(name, mapOf("role" to role))
+            }
+
             CMD_SENDER_CONNECT -> {
                 val addr = nonEmpty("addr")
                     ?: return CommandParse.Invalid("E_INVALID_ARGS", "sender.connect requires a non-empty addr")
-                CommandParse.Valid(name, mapOf("addr" to addr))
+                if ("receive" in map && map["receive"] != true) {
+                    return CommandParse.Invalid("E_INVALID_ARGS", "only a receiver can connect")
+                }
+                CommandParse.Valid(name, mapOf("addr" to addr, "receive" to true))
+            }
+
+            CMD_DEVICE_NAME -> {
+                val value = nonEmpty("name")
+                    ?: return CommandParse.Invalid("E_INVALID_ARGS", "device name is empty")
+                if (value.codePointCount(0, value.length) > 24 || value.any { it.isISOControl() }) {
+                    return CommandParse.Invalid("E_INVALID_ARGS", "invalid device name")
+                }
+                CommandParse.Valid(name, mapOf("name" to value))
             }
 
             CMD_CAPTURE_SELECT -> {
@@ -233,9 +258,14 @@ object NshHostProtocol {
                 "versionName" to inputs.appVersion,
                 "debug" to inputs.debug,
                 "shell" to inputs.shell,
+                "deviceName" to inputs.deviceName,
             ),
+            "history" to inputs.history.map {
+                mapOf("id" to it.id, "name" to it.name, "addr" to it.addr, "lastConnectedAt" to it.lastConnectedAt)
+            },
             "service" to linkedMapOf(
                 "running" to s.serviceRunning,
+                "sendMode" to s.sendMode,
                 "playing" to s.playing,
                 "lowLatency" to s.lowLatency,
                 "performanceMode" to s.performanceMode,
@@ -277,10 +307,16 @@ object NshHostProtocol {
                     "state" to peer.state,
                     "stateLabel" to peer.stateLabel,
                     "streaming" to peer.state.equals("streaming", ignoreCase = true),
+                    "broadcasting" to peer.broadcasting,
+                    "broadcastFailed" to peer.broadcastFailed,
                     "e2eLatencyUs" to peer.e2eLatencyUs,
                     "bitrateBps" to peer.bitrateBps,
                     "lossPctX100" to (peer.lossPct * 100).roundToInt(),
                     "rttUs" to peer.rttUs,
+                    "bufferLevelUs" to peer.bufferLevelUs,
+                    "jitterP95Us" to peer.jitterP95Us,
+                    "plcCount" to peer.plcCount,
+                    "lateDrops" to peer.lateDrops,
                     "localGainPermille" to (peer.localGain?.toInt() ?: -1),
                     "negotiatedFrameMs" to (peer.negotiatedFrameMs ?: 0),
                     "jitterMaxMs" to peer.jitterMaxMs,
@@ -290,6 +326,8 @@ object NshHostProtocol {
             "peersNote" to (s.peersNote ?: ""),
             "capture" to linkedMapOf(
                 "selection" to captureSelectionWire(s.captureSelection),
+                "loopbackSupported" to inputs.loopbackSupported,
+                "projectionDenied" to s.projectionDenied,
                 "state" to s.captureState.name,
                 "attempts" to s.captureAttempts,
                 "note" to (s.captureNote ?: ""),
@@ -299,17 +337,11 @@ object NshHostProtocol {
             "sender" to linkedMapOf(
                 "targetAddr" to s.sender.targetAddr,
                 "connecting" to s.sender.connecting,
-                "peerIdShort" to (s.sender.peerIdShort ?: ""),
-                "peerState" to s.sender.peerState,
-                "peerStateLabel" to s.sender.peerStateLabel,
                 "sending" to s.sender.sending,
-                "note" to (s.sender.note ?: ""),
+                "muted" to s.sender.muted,
+                "receiveRequest" to s.sender.receiveRequest,
+                "connectFailure" to s.sender.connectFailure,
                 "error" to (s.sender.error ?: ""),
-                "sessionDropped" to s.sender.sessionDropped,
-                "sessionInbound" to s.sender.sessionInbound,
-                "manualStopFor" to (s.sender.manualStopFor ?: ""),
-                "autoStartedFor" to (s.sender.autoStartedFor ?: ""),
-                "hasSession" to s.sender.hasSession,
             ),
             "telemetry" to if (telemetry == null) {
                 linkedMapOf("available" to false)

@@ -96,6 +96,36 @@ class EngineLifecycleTest {
     }
 
     @Test(timeout = 10_000)
+    fun rapidRoleChangesSkipObsoleteStartsWhileTheOldEngineStops() = runBlocking {
+        val queue = EngineOperationQueue(this)
+        val finishStop = CompletableDeferred<Unit>()
+        val operations = mutableListOf<String>()
+        val published = mutableListOf<String>()
+        val lifecycle = EngineLifecycle(
+            queue,
+            startEngine = { operations += "start"; "running" },
+            stopEngine = { operations += "stop"; finishStop.await() },
+            publish = { status, _ -> if (status != null) published += status },
+        )
+        lifecycle.start()
+        drain(queue)
+        lifecycle.stop()
+        yield()
+        repeat(10) {
+            lifecycle.start()
+            lifecycle.stop()
+        }
+        lifecycle.start()
+        finishStop.complete(Unit)
+        drain(queue)
+        assertEquals(listOf("start", "stop", "start"), operations)
+        assertEquals(listOf("running", "running"), published)
+        lifecycle.close()
+        drain(queue)
+        assertEquals(listOf("start", "stop", "start", "stop"), operations)
+    }
+
+    @Test(timeout = 10_000)
     fun repeatedCommandsAreIdempotentEvenWhileStartIsPending() = runBlocking {
         val queue = EngineOperationQueue(this)
         val finishStart = CompletableDeferred<Unit>()

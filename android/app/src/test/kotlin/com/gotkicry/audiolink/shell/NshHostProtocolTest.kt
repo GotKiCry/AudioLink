@@ -6,7 +6,9 @@ import com.gotkicry.audiolink.service.LanDiscoveryState
 import com.gotkicry.audiolink.service.LanHost
 import com.gotkicry.audiolink.service.PeerUi
 import com.gotkicry.audiolink.service.PlaybackUiState
+import com.gotkicry.audiolink.service.RecentHost
 import com.gotkicry.audiolink.service.SenderUiState
+import com.gotkicry.audiolink.service.recentHostsAfterConnect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -47,6 +49,7 @@ class NshHostProtocolTest {
                 rttUs = 12_000,
                 negotiatedFrameMs = 20,
                 jitterMaxMs = 250,
+                broadcasting = true,
             ),
         ),
         captureSelection = CaptureSourceKind.SystemLoopback,
@@ -54,9 +57,7 @@ class NshHostProtocolTest {
         captureNote = "正在采集",
         sender = SenderUiState(
             targetAddr = "192.168.3.10",
-            peerIdShort = "PEER0001",
             sending = true,
-            note = "",
         ),
     )
 
@@ -95,22 +96,22 @@ class NshHostProtocolTest {
     )
 
     @Test
-    fun validateRequestRequiresApiVersionOne() {
-        assertNull(NshHostProtocol.validateRequest(mapOf("api" to 1)))
+    fun validateRequestRequiresCurrentVersion() {
+        assertNull(NshHostProtocol.validateRequest(mapOf("api" to NshHostProtocol.API_VERSION)))
         assertNotNull(NshHostProtocol.validateRequest(null))
-        assertNotNull(NshHostProtocol.validateRequest(mapOf("api" to 2)))
+        assertNotNull(NshHostProtocol.validateRequest(mapOf("api" to 1)))
         assertNotNull(NshHostProtocol.validateRequest(mapOf("cmd" to "service.start")))
-        assertTrue(NshHostProtocol.validateRequest(mapOf("api" to 2))!!.contains("expected 1"))
+        assertTrue(NshHostProtocol.validateRequest(mapOf("api" to 1))!!.contains("expected 4"))
     }
 
     @Test
     fun parseCommandAcceptsKnownCommandsAndValidatesArguments() {
-        val start = NshHostProtocol.parseCommand(mapOf("api" to 1, "cmd" to "service.start"))
+        val start = NshHostProtocol.parseCommand(mapOf("api" to NshHostProtocol.API_VERSION, "cmd" to "service.start"))
         assertTrue(start is NshHostProtocol.CommandParse.Valid)
         assertEquals("service.start", (start as NshHostProtocol.CommandParse.Valid).name)
 
         val connect = NshHostProtocol.parseCommand(
-            mapOf("api" to 1, "cmd" to "sender.connect", "addr" to " 192.168.3.10 "),
+            mapOf("api" to NshHostProtocol.API_VERSION, "cmd" to "sender.connect", "addr" to " 192.168.3.10 "),
         )
         assertEquals(
             "192.168.3.10",
@@ -118,7 +119,7 @@ class NshHostProtocolTest {
         )
 
         val capture = NshHostProtocol.parseCommand(
-            mapOf("api" to 1, "cmd" to "capture.select", "source" to "systemLoopback"),
+            mapOf("api" to NshHostProtocol.API_VERSION, "cmd" to "capture.select", "source" to "systemLoopback"),
         )
         assertEquals(
             "systemLoopback",
@@ -127,7 +128,7 @@ class NshHostProtocolTest {
 
         val gain = NshHostProtocol.parseCommand(
             mapOf(
-                "api" to 1,
+                "api" to NshHostProtocol.API_VERSION,
                 "cmd" to "peer.setGain",
                 "peerIdHex" to "abc",
                 "gainPermille" to 1500,
@@ -138,7 +139,7 @@ class NshHostProtocolTest {
         for (priority in listOf("latency", "stability")) {
             val parsed = NshHostProtocol.parseCommand(
                 mapOf(
-                    "api" to 1,
+                    "api" to NshHostProtocol.API_VERSION,
                     "cmd" to "settings.setPeerJitterPriority",
                     "peerIdHex" to "full-peer-hex",
                     "priority" to priority,
@@ -155,30 +156,30 @@ class NshHostProtocolTest {
         fun invalid(data: Any?) = NshHostProtocol.parseCommand(data) as NshHostProtocol.CommandParse.Invalid
 
         assertEquals("E_INVALID_ARGS", invalid(null).code)
-        assertEquals("E_INVALID_ARGS", invalid(mapOf("api" to 1)).code)
-        assertEquals("E_UNKNOWN_CMD", invalid(mapOf("api" to 1, "cmd" to "service.restart")).code)
+        assertEquals("E_INVALID_ARGS", invalid(mapOf("api" to NshHostProtocol.API_VERSION)).code)
+        assertEquals("E_UNKNOWN_CMD", invalid(mapOf("api" to NshHostProtocol.API_VERSION, "cmd" to "service.restart")).code)
         // 2026-12-17：旧 Compose 回退已删除，shell.useLegacy 不再是合法命令。
         assertEquals(
             "E_UNKNOWN_CMD",
-            invalid(mapOf("api" to 1, "cmd" to "shell.useLegacy")).code,
+            invalid(mapOf("api" to NshHostProtocol.API_VERSION, "cmd" to "shell.useLegacy")).code,
         )
         assertEquals(
             "E_INVALID_ARGS",
-            invalid(mapOf("api" to 1, "cmd" to "sender.connect", "addr" to "  ")).code,
+            invalid(mapOf("api" to NshHostProtocol.API_VERSION, "cmd" to "sender.connect", "addr" to "  ")).code,
         )
         assertEquals(
             "E_INVALID_ARGS",
-            invalid(mapOf("api" to 1, "cmd" to "capture.select", "source" to "camera")).code,
+            invalid(mapOf("api" to NshHostProtocol.API_VERSION, "cmd" to "capture.select", "source" to "camera")).code,
         )
         assertEquals(
             "E_INVALID_ARGS",
-            invalid(mapOf("api" to 1, "cmd" to "peer.disconnect")).code,
+            invalid(mapOf("api" to NshHostProtocol.API_VERSION, "cmd" to "peer.disconnect")).code,
         )
         assertEquals(
             "E_INVALID_ARGS",
             invalid(
                 mapOf(
-                    "api" to 1,
+                    "api" to NshHostProtocol.API_VERSION,
                     "cmd" to "peer.setGain",
                     "peerIdHex" to "abc",
                     "gainPermille" to 2001,
@@ -189,7 +190,7 @@ class NshHostProtocolTest {
             "E_INVALID_ARGS",
             invalid(
                 mapOf(
-                    "api" to 1,
+                    "api" to NshHostProtocol.API_VERSION,
                     "cmd" to "settings.setPeerJitterPriority",
                     "peerIdHex" to "full-peer-hex",
                     "priority" to "stable",
@@ -200,7 +201,7 @@ class NshHostProtocolTest {
             "E_INVALID_ARGS",
             invalid(
                 mapOf(
-                    "api" to 1,
+                    "api" to NshHostProtocol.API_VERSION,
                     "cmd" to "settings.setPeerJitterPriority",
                     "priority" to "latency",
                 ),
@@ -210,7 +211,7 @@ class NshHostProtocolTest {
             "E_INVALID_ARGS",
             invalid(
                 mapOf(
-                    "api" to 1,
+                    "api" to NshHostProtocol.API_VERSION,
                     "cmd" to "settings.setPeerJitterPriority",
                     "peerIdHex" to "full-peer-hex",
                 ),
@@ -219,11 +220,11 @@ class NshHostProtocolTest {
         // 低延迟开关与全局抖动策略命令已移除，旧命令按未知命令拒绝。
         assertEquals(
             "E_UNKNOWN_CMD",
-            invalid(mapOf("api" to 1, "cmd" to "settings.setLowLatency", "enabled" to true)).code,
+            invalid(mapOf("api" to NshHostProtocol.API_VERSION, "cmd" to "settings.setLowLatency", "enabled" to true)).code,
         )
         assertEquals(
             "E_UNKNOWN_CMD",
-            invalid(mapOf("api" to 1, "cmd" to "settings.setJitterPriority", "priority" to "latency")).code,
+            invalid(mapOf("api" to NshHostProtocol.API_VERSION, "cmd" to "settings.setJitterPriority", "priority" to "latency")).code,
         )
     }
 
@@ -231,7 +232,7 @@ class NshHostProtocolTest {
     fun commandAndErrorEnvelopesCarryApiVersion() {
         val ok = NshHostProtocol.okCommand("service.start")
         assertEquals(true, ok["ok"])
-        assertEquals(1, ok["api"])
+        assertEquals(4, ok["api"])
         @Suppress("UNCHECKED_CAST")
         val result = ok["result"] as Map<String, Any>
         assertEquals(true, result["accepted"])
@@ -239,7 +240,7 @@ class NshHostProtocolTest {
 
         val error = NshHostProtocol.error("E_BUSY", "already connecting")
         assertEquals(false, error["ok"])
-        assertEquals(1, error["api"])
+        assertEquals(4, error["api"])
         @Suppress("UNCHECKED_CAST")
         val body = error["error"] as Map<String, Any>
         assertEquals("E_BUSY", body["code"])
@@ -250,7 +251,7 @@ class NshHostProtocolTest {
     fun stateSnapshotMapsRealServiceDiscoveryAndTelemetryFields() {
         val envelope = NshHostProtocol.okState(inputs())
         assertEquals(true, envelope["ok"])
-        assertEquals(1, envelope["api"])
+        assertEquals(4, envelope["api"])
 
         @Suppress("UNCHECKED_CAST")
         val state = envelope["state"] as Map<String, Any>
@@ -265,6 +266,7 @@ class NshHostProtocolTest {
         @Suppress("UNCHECKED_CAST")
         val service = state["service"] as Map<String, Any>
         assertEquals(true, service["running"])
+        assertEquals(false, service["sendMode"])
         assertEquals(48_000, service["sampleRate"])
         assertEquals(12_345L, service["framesWritten"])
         assertEquals("", service["lastError"])
@@ -294,8 +296,8 @@ class NshHostProtocolTest {
         val sender = state["sender"] as Map<String, Any>
         assertEquals("192.168.3.10", sender["targetAddr"])
         assertEquals(true, sender["sending"])
-        assertEquals(true, sender["hasSession"])
-        assertEquals("", sender["note"])
+        assertEquals(true, peers[0]["broadcasting"])
+        assertEquals(false, peers[0]["broadcastFailed"])
 
         @Suppress("UNCHECKED_CAST")
         val telemetry = state["telemetry"] as Map<String, Any>
@@ -355,6 +357,41 @@ class NshHostProtocolTest {
         assertEquals("mic_permission_denied", notice["code"])
 
         assertTrue(noNulls(envelope))
+    }
+
+    @Test
+    fun androidPreferencesAndSenderCommands() {
+        fun parse(cmd: String, vararg args: Pair<String, Any>) =
+            NshHostProtocol.parseCommand(mapOf("cmd" to cmd, *args))
+        val rename = parse("settings.setDeviceName", "name" to "  卧室  ") as NshHostProtocol.CommandParse.Valid
+        assertEquals("卧室", rename.args["name"])
+        for (invalid in listOf(" ", "a".repeat(25), "a\nb")) {
+            assertTrue(parse("settings.setDeviceName", "name" to invalid) is NshHostProtocol.CommandParse.Invalid)
+        }
+        assertTrue(parse("history.clear") is NshHostProtocol.CommandParse.Valid)
+        assertTrue(parse("sender.toggleMute") is NshHostProtocol.CommandParse.Valid)
+        assertTrue(parse("sender.startSend") is NshHostProtocol.CommandParse.Invalid)
+        assertTrue(parse("sender.stopSend") is NshHostProtocol.CommandParse.Invalid)
+        for (role in listOf("send", "receive")) {
+            val selected = parse("role.select", "role" to role) as NshHostProtocol.CommandParse.Valid
+            assertEquals(role, selected.args["role"])
+        }
+        assertTrue(parse("role.select", "role" to "both") is NshHostProtocol.CommandParse.Invalid)
+        assertTrue(parse("sender.connect", "addr" to "a", "receive" to false) is NshHostProtocol.CommandParse.Invalid)
+        assertTrue(parse("sender.connect", "addr" to "a", "receive" to 1) is NshHostProtocol.CommandParse.Invalid)
+        val request = parse("sender.connect", "addr" to "a", "receive" to true) as NshHostProtocol.CommandParse.Valid
+        assertEquals(true, request.args["receive"])
+        val history = (1..6).fold(emptyList<RecentHost>()) { list, i ->
+            recentHostsAfterConnect(list, RecentHost("PC$i", "PC", "10.0.0.$i", i.toLong()))
+        }
+        assertEquals(listOf("PC6", "PC5", "PC4", "PC3", "PC2"), history.map { it.id })
+        val next = recentHostsAfterConnect(history, RecentHost("pc3", "PC", "10.0.0.9:58301", 7L))
+        assertEquals(listOf("pc3", "PC6", "PC5", "PC4", "PC2"), next.map { it.id })
+        val replaced = recentHostsAfterConnect(next, RecentHost("", "PC", "10.0.0.4:58290", 8L))
+        assertFalse(replaced.any { it.id == "PC4" })
+        val state = NshHostProtocol.buildStateMap(inputs().copy(deviceName = "卧室", history = next))
+        assertEquals("卧室", (state["host"] as Map<*, *>)["deviceName"])
+        assertEquals(7L, ((state["history"] as List<*>).first() as Map<*, *>)["lastConnectedAt"])
     }
 
     private fun noNulls(value: Any?): Boolean = when (value) {

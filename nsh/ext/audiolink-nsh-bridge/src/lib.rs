@@ -86,7 +86,7 @@ impl Core {
         service::snapshot()
     }
 
-    /// Arms (`true`) or disarms (`false`) broadcast for all connected peers.
+    /// Selects broadcast (`true`) or receive (`false`) for the local endpoint.
     pub fn set_broadcast(on: bool) {
         service::set_broadcast(on);
     }

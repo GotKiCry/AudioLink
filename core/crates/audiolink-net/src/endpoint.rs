@@ -8,9 +8,13 @@
 //! 因此这里走 `Endpoint::new(...)`：自己 bind UDP socket，同时挂上服务端配置，
 //! 再用 `&mut` 挂默认客户端配置。
 
+use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use tokio::sync::Notify;
 
 use audiolink_types::DEFAULT_QUIC_PORT;
 
@@ -19,6 +23,41 @@ use crate::error::NetError;
 use crate::tls;
 
 mod socket;
+
+// 正常关闭先留出发送 CONNECTION_CLOSE 的时间。未完成握手的 QUIC 连接可能还要
+// 等多个探测周期才能排空，角色切换不能一直占着原来的监听端口。
+const CLOSE_GRACE: Duration = Duration::from_millis(200);
+
+/// 每个端点独有的驱动退出信号。只在引擎已回收应用会话后用于结束残留的 QUIC 驱动。
+#[derive(Debug)]
+struct EndpointRuntime {
+    inner: Arc<dyn quinn::Runtime>,
+    stop: Arc<Notify>,
+}
+
+impl quinn::Runtime for EndpointRuntime {
+    fn new_timer(&self, deadline: Instant) -> Pin<Box<dyn quinn::AsyncTimer>> {
+        self.inner.new_timer(deadline)
+    }
+
+    fn wrap_udp_socket(
+        &self,
+        socket: std::net::UdpSocket,
+    ) -> io::Result<Arc<dyn quinn::AsyncUdpSocket>> {
+        self.inner.wrap_udp_socket(socket)
+    }
+
+    fn spawn(&self, driver: Pin<Box<dyn Future<Output = ()> + Send>>) {
+        // 在投递前登记，覆盖驱动首次调度前就已收到退出通知的情况。
+        let stop = Arc::clone(&self.stop).notified_owned();
+        self.inner.spawn(Box::pin(async move {
+            tokio::select! {
+                () = driver => {}
+                () = stop => {}
+            }
+        }));
+    }
+}
 
 /// 数据报收发缓冲默认值（1 MiB）。
 ///
@@ -68,6 +107,7 @@ pub struct AudioLinkEndpoint {
     /// quinn 端点（`send_datagram` / `accept` / 连接集合都挂在它上面）。
     inner: Mutex<Option<quinn::Endpoint>>,
     listen_addr: SocketAddr,
+    stop_drivers: Arc<Notify>,
     released: tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
@@ -100,6 +140,11 @@ impl AudioLinkEndpoint {
             .wrap_udp_socket(socket)
             .map_err(|error| NetError::bind_owned(format!("创建异步 UDP 套接字失败：{error}")))?;
         let (socket, released) = socket::track(socket);
+        let stop_drivers = Arc::new(Notify::new());
+        let runtime = Arc::new(EndpointRuntime {
+            inner: runtime,
+            stop: Arc::clone(&stop_drivers),
+        });
         let mut endpoint = quinn::Endpoint::new_with_abstract_socket(
             quinn::EndpointConfig::default(),
             Some(server),
@@ -116,6 +161,7 @@ impl AudioLinkEndpoint {
         Ok(Self {
             inner: Mutex::new(Some(endpoint)),
             listen_addr,
+            stop_drivers,
             released: tokio::sync::Mutex::new(Some(released)),
         })
     }
@@ -138,6 +184,14 @@ impl AudioLinkEndpoint {
         Ok(Connection::new(connection))
     }
 
+    /// 接收端仍占用 UDP 端口，显式拒绝发往旧广播地址的握手，避免对端一直等到超时。
+    pub async fn refuse_incoming(&self) {
+        let Ok(endpoint) = self.handle() else { return };
+        while let Some(incoming) = endpoint.accept().await {
+            incoming.refuse();
+        }
+    }
+
     /// 主动连接。`server_name` 用固定值 `"audiolink"`：自签证书下 SNI 不参与任何判定
     /// （对端身份只认 [`Connection::peer_id`] 的指纹，见 `tls` 模块文档）。
     pub async fn connect(
@@ -149,9 +203,14 @@ impl AudioLinkEndpoint {
         let connecting = endpoint
             .connect(addr, server_name)
             .map_err(|error| NetError::handshake_owned(format!("发起连接 {addr} 失败：{error}")))?;
-        let connection = connecting
-            .await
-            .map_err(|error| NetError::handshake_owned(format!("与 {addr} 握手失败：{error}")))?;
+        let connection = connecting.await.map_err(|error| match error {
+            quinn::ConnectionError::ConnectionClosed(ref close)
+                if close.error_code == quinn::TransportErrorCode::CONNECTION_REFUSED =>
+            {
+                NetError::connection_refused_owned(format!("{addr} 当前不接受连接"))
+            }
+            _ => NetError::handshake_owned(format!("与 {addr} 握手失败：{error}")),
+        })?;
         Ok(Connection::new(connection))
     }
 
@@ -183,13 +242,18 @@ impl AudioLinkEndpoint {
         let endpoint = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(endpoint) = endpoint {
             endpoint.close(quinn::VarInt::from_u32(0), b"endpoint shutdown");
-            endpoint.wait_idle().await;
-            drop(endpoint);
         }
-        // wait_idle 只等 QUIC 连接排空，驱动和 IO poller 仍可能持有 UDP socket。
+        // 以真实 socket 的释放为准。超时只终止本端点的驱动，仍须等所有 IO poller
+        // 和外部 Connection 句柄释放后才能让调用者在同一端口上重建引擎。
         let mut released = self.released.lock().await;
         if let Some(receiver) = released.as_mut() {
-            let _ = receiver.await;
+            if tokio::time::timeout(CLOSE_GRACE, &mut *receiver)
+                .await
+                .is_err()
+            {
+                self.stop_drivers.notify_waiters();
+                let _ = receiver.await;
+            }
             *released = None;
         }
     }

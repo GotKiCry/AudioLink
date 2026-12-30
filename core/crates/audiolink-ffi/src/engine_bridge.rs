@@ -139,6 +139,8 @@ pub struct PeerView {
     /// `idle` / `handshaking` / `streaming` / `degraded` / `reconnecting` / `failed`
     /// （与桌面端契约 §6 的 `state` 字面量同一套）。
     pub state: String,
+    /// 入站会话的本地代次，供 Android 区分同一设备的连续两次接入。出站为 None。
+    pub inbound_session: Option<u64>,
     /// 该对端的遥测快照（`peers` 字段恒为 1）。
     pub telemetry: TelemetryView,
     /// 本端作为**接收端**时，本条流协商生效的 Opus 帧长（ms）。
@@ -456,6 +458,11 @@ fn peer_view(engine: &Engine, status: PeerStatus) -> PeerView {
         name: status.name.clone(),
         addr: status.addr.to_string(),
         state: status.state.name().to_string(),
+        inbound_session: if status.initiated_locally {
+            None
+        } else {
+            engine.session_generation(status.id)
+        },
         telemetry: TelemetryView::from_stats(&status.stats, 1),
         negotiated_frame_ms,
         schedule_slips: breakdown.schedule_slips,
@@ -556,10 +563,9 @@ pub async fn engine_start(
             .await
             .map_err(|error| FfiError::from_audio_link(&error))?;
         let status = local_status_of(&engine);
-        // 接受循环和会话都由 Engine 跟踪；shutdown 会等它们全部退出。
-        let _accept = engine.spawn_accept_loop();
         let info = engine.info();
         let advertiser = if info.caps.contains(Caps::CAN_SEND) {
+            let _accept = engine.spawn_accept_loop();
             let beacon = audiolink_proto::discovery::DiscoveryBeacon::new(
                 info.id.short(),
                 info.name,
@@ -573,6 +579,8 @@ pub async fn engine_start(
                 })
                 .ok()
         } else {
+            // 切回接收会复用同一身份和端口。拒绝旧听众的自动重拨和历史记录直连。
+            engine.refuse_incoming();
             None
         };
         *lock(&ENGINE)? = Some(EngineHandle {
@@ -619,6 +627,13 @@ pub async fn start_send() -> Result<(), FfiError> {
     let engine = require_engine("startSend")?;
     let peer = current_peer(&engine)?;
     on_runtime(async move { engine.start_send(peer).await }).await
+}
+
+/// 只向仍在表中的指定入站会话开流，过期请求不能改投给后来接入的设备。
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn start_broadcast(inbound_session: u64) -> Result<(), FfiError> {
+    let engine = require_engine("startBroadcast")?;
+    on_runtime(async move { engine.start_broadcast(inbound_session).await }).await
 }
 
 /// 停止推流（保留连接）—— **单对端语义**：停内核选中的那位 [`current_peer`]。

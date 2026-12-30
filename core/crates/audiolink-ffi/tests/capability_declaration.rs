@@ -17,7 +17,7 @@
 //! 独立测试进程隔离 FFI 全局引擎（进程级静态状态）；不访问声卡。
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::net::{SocketAddr, UdpSocket};
+use std::net::UdpSocket;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,8 +55,11 @@ async fn peer_engine(dir: &Path, name: &str) -> Arc<Engine> {
 }
 
 /// 与 FFI 引擎建立连接（**连上即通**：没有 PIN 交互，没有等待用户输码的中间态）。
-async fn pair(peer: &Arc<Engine>, addr: SocketAddr, ffi_id: NodeId) {
-    peer.connect(addr).await.expect("连接 FFI 引擎");
+async fn pair(peer: &Arc<Engine>, ffi_id: NodeId) {
+    let _accept = peer.spawn_accept_loop();
+    audiolink_ffi::connect(peer.local_addr().to_string())
+        .await
+        .expect("FFI 引擎连接主机");
 
     until("对端把 FFI 引擎记进会话表", || {
         peer.peers().iter().any(|status| status.id == ffi_id)
@@ -86,11 +89,10 @@ async fn run_case(dir: &Path, name: &str, declared: u32) -> (u32, u32) {
         jitter_max_ms: audiolink_engine::DEFAULT_JITTER_MAX_MS,
     };
     let local = engine_start(config, None, None).await.unwrap();
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let ffi_id = NodeId::from_hex(&local.id_hex).unwrap();
 
     let peer = peer_engine(dir, name).await;
-    pair(&peer, addr, ffi_id).await;
+    pair(&peer, ffi_id).await;
     let (peer_seen, agreed_seen) = caps_seen_by_peer(&peer, ffi_id);
 
     peer.shutdown().await;

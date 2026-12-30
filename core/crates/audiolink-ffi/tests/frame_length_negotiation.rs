@@ -22,7 +22,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::net::{SocketAddr, UdpSocket};
+use std::net::UdpSocket;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -78,8 +78,11 @@ async fn peer_engine(dir: &Path, name: &str, codec: CodecConfig) -> Arc<Engine> 
 }
 
 /// 与 FFI 引擎建立连接（**连上即通**：没有 PIN 交互，没有等待用户输码的中间态）。
-async fn pair(peer: &Arc<Engine>, addr: SocketAddr, ffi_id: NodeId) {
-    peer.connect(addr).await.expect("连接 FFI 引擎");
+async fn pair(peer: &Arc<Engine>, ffi_id: NodeId) {
+    let _accept = peer.spawn_accept_loop();
+    audiolink_ffi::connect(peer.local_addr().to_string())
+        .await
+        .expect("FFI 引擎连接主机");
 
     until("对端把 FFI 引擎记进会话表", || {
         peer.peers().iter().any(|status| status.id == ffi_id)
@@ -117,14 +120,13 @@ async fn negotiated_frame_ms_reaches_the_ffi_peer_view() {
     let local = engine_start(config, Some(Box::new(CountingFeed::default())), None)
         .await
         .unwrap();
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let ffi_id = NodeId::from_hex(&local.id_hex).unwrap();
 
     // 发送端推 20 ms 的流（与 FFI 本地 10 ms 档**不同档**）。
     let send_codec = CodecConfig::m1_default();
     assert_eq!(send_codec.frame_ms, 20, "用例前提：发送端是 20 ms 档");
     let peer = peer_engine(dir.path(), "pc-sender", send_codec).await;
-    pair(&peer, addr, ffi_id).await;
+    pair(&peer, ffi_id).await;
 
     // ① 开流之前：没有流，就没有协商结果。
     until("对端进入 streaming", || {

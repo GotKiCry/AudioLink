@@ -1,10 +1,10 @@
 // M2: typed client for the Android Kotlin host bridge (`nsh/host`).
-// Protocol version 1 — mirrored by NshHostProtocol.kt. Every call returns an
-// envelope; failures, timeouts and version mismatches become BridgeError codes
+// Envelope v4 on the original v1 channel names, mirrored by NshHostProtocol.kt.
+// Failures, timeouts and version mismatches become BridgeError codes
 // so the UI can show an explicit state instead of silently falling back.
 import { host } from "nsh";
 
-export const BRIDGE_API = 1;
+export const BRIDGE_API = 4;
 export const METHOD_STATE = "audiolink.v1.state";
 export const METHOD_COMMAND = "audiolink.v1.command";
 
@@ -14,9 +14,11 @@ const CALL_TIMEOUT_MS = 4_000;
 export const Commands = {
   serviceStart: "service.start",
   serviceStop: "service.stop",
+  selectRole: "role.select",
   senderConnect: "sender.connect",
-  senderStartSend: "sender.startSend",
-  senderStopSend: "sender.stopSend",
+  senderMute: "sender.toggleMute",
+  historyClear: "history.clear",
+  setDeviceName: "settings.setDeviceName",
   captureSelect: "capture.select",
   peerDisconnect: "peer.disconnect",
   peerSetGain: "peer.setGain",
@@ -30,6 +32,7 @@ export const Commands = {
 
 export interface ServiceState {
   running: boolean;
+  sendMode: boolean;
   playing: boolean;
   lowLatency: boolean;
   performanceMode: number;
@@ -72,10 +75,16 @@ export interface PeerState {
   state: string;
   stateLabel: string;
   streaming: boolean;
+  broadcasting: boolean;
+  broadcastFailed: boolean;
   e2eLatencyUs: number;
   bitrateBps: number;
   lossPctX100: number;
   rttUs: number;
+  bufferLevelUs: number;
+  jitterP95Us: number;
+  plcCount: number;
+  lateDrops: number;
   localGainPermille: number;
   negotiatedFrameMs: number;
   jitterMaxMs: number;
@@ -83,6 +92,8 @@ export interface PeerState {
 }
 
 export interface CaptureState {
+  loopbackSupported: boolean;
+  projectionDenied: boolean;
   selection: "off" | "microphone" | "systemLoopback";
   state: "Idle" | "AwaitingPermission" | "Starting" | "Running" | "Stopping" | "Failed";
   attempts: number;
@@ -94,17 +105,11 @@ export interface CaptureState {
 export interface SenderState {
   targetAddr: string;
   connecting: boolean;
-  peerIdShort: string;
-  peerState: string;
-  peerStateLabel: string;
   sending: boolean;
-  note: string;
+  muted: boolean;
+  receiveRequest: boolean;
+  connectFailure: string;
   error: string;
-  sessionDropped: boolean;
-  sessionInbound: boolean;
-  manualStopFor: string;
-  autoStartedFor: string;
-  hasSession: boolean;
 }
 
 export interface TelemetryState {
@@ -138,6 +143,13 @@ export interface DiscoveryState {
   scanning: boolean;
 }
 
+export interface RecentHost {
+  id: string;
+  name: string;
+  addr: string;
+  lastConnectedAt: number;
+}
+
 export interface UpdateState {
   state:
     | "idle"
@@ -158,7 +170,8 @@ export interface UpdateState {
 
 export interface HostSnapshot {
   api: number;
-  host: { platform: string; versionName: string; debug: boolean; shell: string };
+  host: { platform: string; versionName: string; debug: boolean; shell: string; deviceName: string };
+  history: RecentHost[];
   service: ServiceState;
   engine: EngineState;
   peers: PeerState[];
@@ -228,6 +241,12 @@ async function callHost(name: string, args: unknown): Promise<Record<string, unk
   return response;
 }
 
+// Older Windows hosts included the app name in both discovery and the handshake.
+function displayHost<T extends { name: string }>(host: T): T {
+  const name = host.name.replace(/^AudioLink · /, "").trim();
+  return name && name !== host.name ? { ...host, name } : host;
+}
+
 export async function fetchState(): Promise<HostSnapshot> {
   const record = await callHost(METHOD_STATE, { api: BRIDGE_API });
   checkApi(record);
@@ -237,7 +256,13 @@ export async function fetchState(): Promise<HostSnapshot> {
     throw new BridgeError("E_HOST", "host state response is missing state");
   }
   checkApi(state);
-  return state as unknown as HostSnapshot;
+  const snapshot = state as unknown as HostSnapshot;
+  return {
+    ...snapshot,
+    peers: snapshot.peers.map(displayHost),
+    history: snapshot.history.map(displayHost),
+    discovery: { ...snapshot.discovery, hosts: snapshot.discovery.hosts.map(displayHost) },
+  };
 }
 
 export async function sendCommand(

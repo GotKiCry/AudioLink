@@ -96,7 +96,10 @@ define_net_errors! {
     /// 本机配置非法（证书 / 私钥 DER 无法装载，或传输参数越界）。
     #[error("1008 BAD_REQUEST (net config): {context}")]
     Config => config, config_owned, BadRequest, false;
-    /// QUIC/TLS 握手失败（对端拒绝、超时、协议不符）。
+    /// QUIC 端点显式拒绝入站连接。
+    #[error("1002 NO_PEER (connection refused): {context}")]
+    ConnectionRefused => connection_refused, connection_refused_owned, NoPeer, false;
+    /// QUIC/TLS 握手失败（超时、协议不符）。
     #[error("1008 BAD_REQUEST (handshake): {context}")]
     Handshake => handshake, handshake_owned, BadRequest, false;
     /// 取不到对端证书（未做双向认证 / 证书链为空 / 身份类型不符）。
@@ -134,6 +137,7 @@ mod tests {
         vec![
             NetError::bind("x"),
             NetError::config("x"),
+            NetError::connection_refused("x"),
             NetError::handshake("x"),
             NetError::peer_identity("x"),
             NetError::transport("x"),
@@ -149,7 +153,7 @@ mod tests {
     #[test]
     fn 显示前缀与错误码一致() {
         let cases = all();
-        assert_eq!(cases.len(), 10, "新增了变体就要把它加进 all()");
+        assert_eq!(cases.len(), 11, "新增了变体就要把它加进 all()");
         for err in cases {
             let prefix = format!("{} {}", err.code().as_u16(), err.code().name());
             let text = err.to_string();
@@ -162,6 +166,7 @@ mod tests {
     #[test]
     fn 码映射与统计口径固定() {
         assert_eq!(NetError::bind("x").code(), ErrorCode::BadRequest);
+        assert_eq!(NetError::connection_refused("x").code(), ErrorCode::NoPeer);
         assert_eq!(NetError::handshake("x").code(), ErrorCode::BadRequest);
         assert_eq!(NetError::peer_identity("x").code(), ErrorCode::BadRequest);
         assert_eq!(

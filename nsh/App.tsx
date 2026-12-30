@@ -38,6 +38,7 @@ import {
   ribbonLevel,
 } from "./src/format";
 import { SignalRibbon } from "./src/ui/SignalRibbon";
+import { RoleSwitch } from "./src/ui/RoleSwitch";
 import {
   PeerJitterPolicyPicker,
   PeerMetricsBlock,
@@ -128,11 +129,14 @@ function WindowStateSync() {
 }
 
 function App() {
-  const view = signal<ViewId>("broadcast");
   const wide = computed(() => isWideWidth(windowSize().width));
   const quitting = signal(false);
   Core.start();
   const snapshot = signal(Core.snapshot());
+  // The first snapshot has no capabilities yet. A new PC service starts in Broadcast.
+  const role = computed(() => snapshot().phase === "starting" || snapshot().broadcasting ? "broadcast" : "receive");
+  const view = signal<ViewId>(role());
+  const browsingOtherRole = () => view() !== "settings" && view() !== role();
   const protocolSummary = Bridge.protocolConstants();
   const settingsInfo = signal(Core.settings());
   const logsInfo = signal(Core.logs());
@@ -235,10 +239,6 @@ function App() {
     });
   });
 
-  const toggleBroadcast = () => {
-    Core.setBroadcast(!snapshot().broadcasting);
-    snapshot.set(Core.snapshot());
-  };
   const toggleLoopback = () => {
     if (snapshot().loopback.active || snapshot().loopback.phase === "running") {
       Core.stopLoopback();
@@ -277,7 +277,7 @@ function App() {
       }
       return t("status.waiting_peer");
     }
-    return s.peers.length > 0 ? t("status.paused") : t("status.idle");
+    return t("status.waiting_host");
   });
 
   const statusLive = computed(() => {
@@ -313,30 +313,18 @@ function App() {
         ? t("tray.status_broadcasting", { count: s.broadcastTargets })
         : t("tray.status_waiting");
     }
-    return s.peers.length > 0 ? t("tray.status_paused") : t("tray.status_idle");
+    return t("status.waiting_host");
   });
-  const trayBroadcasting = computed(() => snapshot().broadcasting);
-  const trayCanToggle = computed(() => snapshot().phase === "running");
   const trayTooltip = computed(() => `AudioLink · ${trayStatus()}`);
 
   effect(() => {
     const status = trayStatus();
-    const broadcasting = trayBroadcasting();
-    const canToggle = trayCanToggle();
     Tray.set({
       icon: trayIcon,
       tooltip: trayTooltip(),
       onClick: () => focusMainWindow(),
       menu: [
         { label: t("tray.show"), onSelect: () => focusMainWindow() },
-        {
-          label: broadcasting ? t("tray.pause") : t("tray.resume"),
-          disabled: !canToggle,
-          onSelect: () => {
-            Core.setBroadcast(!broadcasting);
-            snapshot.set(Core.snapshot());
-          },
-        },
         { label: `${t("tray.status")} · ${status}`, disabled: true },
         { type: "separator" },
         { label: t("tray.quit"), onSelect: () => quitApp() },
@@ -521,9 +509,9 @@ function App() {
   const peerName = (peer: { name: string; addr: string; isLoopback: boolean }) =>
     peer.isLoopback ? t("devices.loopback_name") : peer.name || peer.addr;
 
+  const broadcastPeers = computed(() => snapshot().broadcasting ? snapshot().peers : []);
   const incomingPeers = computed(() =>
-    snapshot()
-      .peers.filter((peer) => peer.streaming && !peer.sending && !peer.isLoopback),
+    snapshot().broadcasting ? [] : snapshot().peers.filter((peer) => !peer.isLoopback && !peer.sending),
   );
 
   const loopbackPeers = computed(() =>
@@ -584,6 +572,14 @@ function App() {
     </View>
   );
 
+  const disconnectButton = (idHex: string) => (
+    <Button onPress={() => Core.disconnect(idHex)} class={`${rowButton} rounded-[8px]`}>
+      <Text class="text-foreground" style={type("footnote")}>
+        {t("devices.disconnect")}
+      </Text>
+    </Button>
+  );
+
   const deviceList = (
     <View class="gap-2">
       <View class="flex-row items-center justify-between">
@@ -591,11 +587,11 @@ function App() {
           {t("devices.title")}
         </Text>
         <Text class="text-muted-foreground tabular-nums" style={type("callout")}>
-          {t("devices.count", { count: snapshot().peers.length })}
+          {t("devices.count", { count: broadcastPeers().length })}
         </Text>
       </View>
       <If
-        when={snapshot().peers.length > 0}
+        when={broadcastPeers().length > 0}
         else={
           <View class="rounded-(--radius-card) bg-card px-4 py-3 gap-0.5">
             <Text class="text-foreground font-semibold" style={type("body")}>
@@ -608,7 +604,7 @@ function App() {
         }
       >
         <View class="overflow-hidden rounded-(--radius-card) bg-card" role="list">
-          <Each of={snapshot().peers} key={(peer) => peer.idHex}>
+          <Each of={broadcastPeers()} key={(peer) => peer.idHex}>
             {(peer) => (
               <View
                 class="gap-2 border-b border-border px-4 py-3 last:border-b-0"
@@ -656,17 +652,7 @@ function App() {
                       {peerStateText(peer().state, peer().streaming)}
                     </Text>
                     <If when={!peer().isLoopback}>
-                      <Button
-                        onPress={() => {
-                          Core.disconnect(peer().idHex);
-                          snapshot.set(Core.snapshot());
-                        }}
-                        class={`${rowButton} rounded-[8px]`}
-                      >
-                        <Text class="text-foreground" style={type("footnote")}>
-                          {t("devices.disconnect")}
-                        </Text>
-                      </Button>
+                      {disconnectButton(peer().idHex)}
                     </If>
                   </View>
                 </View>
@@ -859,26 +845,13 @@ function App() {
   const broadcastBody = (
     <View class="gap-5">
       <If when={wide()}>
-        <View class="flex-row items-start gap-4">
-          <View class="flex-1 min-w-0 gap-1">
-            <Text class="text-foreground" style={type("largeTitle")}>
-              {t("source.system")}
-            </Text>
-            <Text class="text-muted-foreground" style={type("body")}>
-              {`${snapshot().nodeName || t("node.starting")} · ${snapshot().codecSummary}`}
-            </Text>
-          </View>
-          <Button
-            onPress={toggleBroadcast}
-            disabled={
-              snapshot().phase === "error" || snapshot().phase === "restarting"
-            }
-            class={`h-8 flex-row px-4 ${buttonPrimary}`}
-          >
-            <Text class="text-primary-foreground font-semibold" style={type("callout")}>
-              {snapshot().broadcasting ? t("action.pause") : t("action.resume")}
-            </Text>
-          </Button>
+        <View class="gap-1">
+          <Text class="text-foreground" style={type("largeTitle")}>
+            {t("source.system")}
+          </Text>
+          <Text class="text-muted-foreground" style={type("body")}>
+            {`${snapshot().nodeName || t("node.starting")} · ${snapshot().codecSummary}`}
+          </Text>
         </View>
       </If>
 
@@ -895,23 +868,8 @@ function App() {
       {errorBlock}
       {noticeBlock}
 
-      <If when={!wide()}>
-        <Button
-          onPress={toggleBroadcast}
-          disabled={
-            snapshot().phase === "error" || snapshot().phase === "restarting"
-          }
-          class={`h-12 w-full flex-row ${buttonPrimary}`}
-        >
-          <Text class="text-primary-foreground font-semibold" style={type("headline")}>
-            {snapshot().broadcasting ? t("action.pause") : t("action.resume")}
-          </Text>
-        </Button>
-      </If>
-
       {deviceList}
       {loopbackSection}
-      {discoveredList}
       {footerNotes}
     </View>
   );
@@ -989,7 +947,7 @@ function App() {
                   )}
                 >
                   <View class="flex-row items-center gap-3">
-                    <View class="size-2 rounded-full bg-signal" />
+                    <View class={`size-2 rounded-full ${peer().negotiatedFrameMs ? "bg-signal" : "bg-muted-foreground"}`} />
                     <View class="flex-1 min-w-0 gap-0.5">
                       <Text class="text-foreground font-semibold" style={type("body")}>
                         {peer().name || peer().addr}
@@ -998,6 +956,7 @@ function App() {
                         {peerMetaText(peer() as PeerDisplay)}
                       </Text>
                     </View>
+                    {disconnectButton(peer().idHex)}
                   </View>
                   <PeerMetricsBlock
                     peer={peer() as PeerDisplay}
@@ -1029,6 +988,7 @@ function App() {
         </View>
       </View>
 
+      {discoveredList}
       {footerNotes}
     </View>
   );
@@ -1371,9 +1331,33 @@ function App() {
     </View>
   );
 
+  const switchDetail = () => {
+    const s = snapshot();
+    if (s.loopback.active || s.loopback.phase === "starting") return t("role.end_loopback");
+    if (s.broadcasting) return s.peers.length ? t("role.end_broadcast") : t("role.end_advertising");
+    return s.peers.length ? t("role.end_receive") : t("role.pc_broadcast_hint");
+  };
+
   const mainContent = (
-    <If when={view() === "broadcast"} else={<If when={view() === "receive"} else={settingsBody}>{receiveBody}</If>}>
-      {broadcastBody}
+    <If when={view() !== "settings"} else={settingsBody}>
+      <If when={browsingOtherRole()} else={
+        <If when={view() === "broadcast"} else={receiveBody}>{broadcastBody}</If>
+      }>
+        <View class="gap-4">
+          <If when={wide()}>
+            <Text class="text-foreground" style={type("largeTitle")}>
+              {view() === "broadcast" ? t("nav.broadcast") : t("nav.receive")}
+            </Text>
+          </If>
+          <RoleSwitch toBroadcast={view() === "broadcast"} live={statusLive()}
+            status={statusLive() || snapshot().phase !== "running" ? statusText()
+              : snapshot().broadcasting ? t("role.broadcasting") : t("role.receiving")}
+            detail={switchDetail()}
+            disabled={snapshot().phase === "starting" || snapshot().phase === "restarting"}
+            onPress={() => Core.setBroadcast(view() === "broadcast")} />
+          {errorBlock}
+        </View>
+      </If>
     </If>
   );
 
@@ -1384,6 +1368,7 @@ function App() {
       class={`${navRow} w-full`}
       classList={{ "bg-accent": view() === id }}
     >
+      <If when={id === role() && statusLive()}><View class="size-1.5 mr-2 rounded-full bg-signal" /></If>
       <Text
         style={type("body")}
         classList={{
@@ -1403,6 +1388,7 @@ function App() {
       role="tab"
       class="h-12 flex-1 flex-row items-center justify-center focus-visible:ring-2 focus-visible:ring-ring"
     >
+      <If when={id === role() && statusLive()}><View class="size-1.5 mr-1.5 rounded-full bg-signal" /></If>
       <Text
         class="font-semibold"
         style={type("footnote")}
@@ -1551,7 +1537,7 @@ function App() {
                               : t("nav.settings")}
                         </Text>
                         <Text class="text-muted-foreground" style={type("callout")}>
-                          {view() === "broadcast"
+                          {browsingOtherRole() ? snapshot().nodeName : view() === "broadcast"
                             ? `${snapshot().nodeName || t("node.starting")} · ${snapshot().codecSummary}`
                             : view() === "receive"
                               ? snapshot().receiving

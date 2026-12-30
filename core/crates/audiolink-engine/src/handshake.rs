@@ -23,7 +23,9 @@
 //! 3. **`request_id` 必须校验**。§4 规定响应方要回填请求方的 `request_id`。
 //!    不校验的话，一条**上一轮握手的迟到响应**会被当成本轮的合法响应接受 —— 这是可被重放利用的洞。
 
-use audiolink_types::{AudioLinkError, Capabilities, ErrorCode, NodeId, NodeInfo, PROTO_VERSION};
+use audiolink_types::{
+    AudioLinkError, Capabilities, Caps, ErrorCode, NodeId, NodeInfo, PROTO_VERSION,
+};
 
 use crate::dispatch::ControlRequest;
 use crate::payload::{HelloAckPayload, HelloPayload};
@@ -432,6 +434,14 @@ impl Handshake {
             )));
         }
 
+        // 旧版 Android 在接收模式也会接受入站连接。两端均为纯接收端时拒绝该会话，
+        // 判断依据是实际音频工厂对应的 NodeInfo.caps，平台采集能力与本次角色无关。
+        let receive_only =
+            |caps: Caps| caps.contains(Caps::CAN_RECEIVE) && !caps.contains(Caps::CAN_SEND);
+        if receive_only(self.local.caps) && receive_only(payload.node.caps) {
+            return self.fail(AudioLinkError::cap_unsupported("peer is in receive mode"));
+        }
+
         // §13 能力协商的**复核**：本端自己算一遍交集，与对端报来的结果比对。
         // 两侧算法一致时这是恒等检查；一旦将来只改了一侧，这里会立刻失败 ——
         // 比「双方带着不一样的理解继续跑」便宜得多。
@@ -523,7 +533,7 @@ mod tests {
     use super::*;
     use crate::payload::{ByePayload, ErrorPayload, PingPayload, SetMutePayload};
     use audiolink_identity::NodeIdentity;
-    use audiolink_types::{Caps, OpCode, Platform};
+    use audiolink_types::{OpCode, Platform};
     use tempfile::TempDir;
 
     /// 一个测试用节点：真证书、真密钥（落在临时目录里，测试结束即删）。

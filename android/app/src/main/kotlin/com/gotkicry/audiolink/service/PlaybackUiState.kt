@@ -120,4 +120,10 @@ data class PlaybackUiState(
     // ---- 发送方向（本机 → 对端，FR-17 / §8）----
     /** 连接 + 推流的状态快照；字段含义见 [SenderUiState]。 */
     val sender: SenderUiState = SenderUiState(),
-)
+    val projectionDenied: Boolean = false,
+    val sendMode: Boolean = false,
+) {
+    // 切回接收时先等旧公告器退出，避免搜索到上一个引擎的本机公告。
+    val canBrowse: Boolean
+        get() = !sendMode && !engineCanSend && (!serviceRunning || engineRunning || engineError != null)
+}

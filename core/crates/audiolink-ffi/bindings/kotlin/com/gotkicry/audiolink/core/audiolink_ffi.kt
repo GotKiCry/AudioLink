@@ -808,6 +808,8 @@ internal open class UniffiVTableCallbackInterfacePcmPull(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -846,6 +848,8 @@ fun uniffi_audiolink_ffi_checksum_func_set_local_peer_gain(
 fun uniffi_audiolink_ffi_checksum_func_set_peer_gain(
 ): Short
 fun uniffi_audiolink_ffi_checksum_func_set_peer_jitter_policy(
+): Short
+fun uniffi_audiolink_ffi_checksum_func_start_broadcast(
 ): Short
 fun uniffi_audiolink_ffi_checksum_func_start_send(
 ): Short
@@ -955,6 +959,8 @@ fun uniffi_audiolink_ffi_fn_func_set_local_peer_gain(`peerId`: RustBuffer.ByValu
 fun uniffi_audiolink_ffi_fn_func_set_peer_gain(`peerId`: RustBuffer.ByValue,`gain`: Float,
 ): Long
 fun uniffi_audiolink_ffi_fn_func_set_peer_jitter_policy(`peerId`: RustBuffer.ByValue,`jitterMaxMs`: Int,
+): Long
+fun uniffi_audiolink_ffi_fn_func_start_broadcast(`inboundSession`: Long,
 ): Long
 fun uniffi_audiolink_ffi_fn_func_start_send(
 ): Long
@@ -1124,6 +1130,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_audiolink_ffi_checksum_func_set_peer_jitter_policy() != 10814.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_audiolink_ffi_checksum_func_start_broadcast() != 10139.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_audiolink_ffi_checksum_func_start_send() != 53400.toShort()) {
@@ -2177,6 +2186,10 @@ data class PeerView (
      */
     var `state`: kotlin.String, 
     /**
+     * 入站会话的本地代次，供 Android 区分同一设备的连续两次接入。出站为 None。
+     */
+    var `inboundSession`: kotlin.ULong?,
+    /**
      * 该对端的遥测快照（`peers` 字段恒为 1）。
      */
     var `telemetry`: TelemetryView, 
@@ -2273,6 +2286,7 @@ public object FfiConverterTypePeerView: FfiConverterRustBuffer<PeerView> {
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterOptionalULong.read(buf),
             FfiConverterTypeTelemetryView.read(buf),
             FfiConverterOptionalUByte.read(buf),
             FfiConverterUInt.read(buf),
@@ -2298,6 +2312,7 @@ public object FfiConverterTypePeerView: FfiConverterRustBuffer<PeerView> {
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterString.allocationSize(value.`addr`) +
             FfiConverterString.allocationSize(value.`state`) +
+            FfiConverterOptionalULong.allocationSize(value.`inboundSession`) +
             FfiConverterTypeTelemetryView.allocationSize(value.`telemetry`) +
             FfiConverterOptionalUByte.allocationSize(value.`negotiatedFrameMs`) +
             FfiConverterUInt.allocationSize(value.`scheduleSlips`) +
@@ -2322,6 +2337,7 @@ public object FfiConverterTypePeerView: FfiConverterRustBuffer<PeerView> {
             FfiConverterString.write(value.`name`, buf)
             FfiConverterString.write(value.`addr`, buf)
             FfiConverterString.write(value.`state`, buf)
+            FfiConverterOptionalULong.write(value.`inboundSession`, buf)
             FfiConverterTypeTelemetryView.write(value.`telemetry`, buf)
             FfiConverterOptionalUByte.write(value.`negotiatedFrameMs`, buf)
             FfiConverterUInt.write(value.`scheduleSlips`, buf)
@@ -2791,6 +2807,38 @@ public object FfiConverterOptionalUInt: FfiConverterRustBuffer<kotlin.UInt?> {
 /**
  * @suppress
  */
+public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?> {
+    override fun read(buf: ByteBuffer): kotlin.ULong? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterULong.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.ULong?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterULong.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.ULong?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterULong.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?> {
     override fun read(buf: ByteBuffer): kotlin.String? {
         if (buf.get().toInt() == 0) {
@@ -3245,6 +3293,25 @@ public object FfiConverterSequenceTypePeerView: FfiConverterRustBuffer<List<Peer
         { future -> UniffiLib.INSTANCE.ffi_audiolink_ffi_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypePeerView.lift(it) },
+        // Error FFI converter
+        FfiException.ErrorHandler,
+    )
+    }
+
+        /**
+         * 只向仍在表中的指定入站会话开流，过期请求不能改投给后来接入的设备。
+         */
+    @Throws(FfiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+     suspend fun `startBroadcast`(`inboundSession`: kotlin.ULong) {
+        return uniffiRustCallAsync(
+        UniffiLib.INSTANCE.uniffi_audiolink_ffi_fn_func_start_broadcast(FfiConverterULong.lower(`inboundSession`),),
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_audiolink_ffi_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_audiolink_ffi_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_audiolink_ffi_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+
         // Error FFI converter
         FfiException.ErrorHandler,
     )
