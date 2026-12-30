@@ -4,7 +4,7 @@
 name = "audiolink-ffi"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]  # Android JNI 加载 .so；桌面端走 rlib

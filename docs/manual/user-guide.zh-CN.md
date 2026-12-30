@@ -155,9 +155,9 @@ Android 在接收模式下回到前台会继续搜索，切到后台会停止搜
 
 ## 12. 许可与第三方声明
 
-AudioLink 以 **Apache-2.0** 发布（见仓库的 `LICENSE` 与 `NOTICE`）。
-它使用了大量开源组件，完整清单与许可全文随安装包一起分发：
-应用内「**关于 / 第三方声明**」→ 「查看」。绿色版里该文件与 exe 同级；Android 端在「开源许可」页。
+AudioLink 主线采用 [MIT + No Capture License（MITNC-1.1）](../../LICENSE)。预览版 [v1.1.0-alpha.1](https://github.com/GotKiCry/AudioLink/blob/v1.1.0-alpha.1/LICENSE) 采用 Apache-2.0。其他版本请查阅对应标签中的 `LICENSE`。
+
+项目归属见 [NOTICE](../../NOTICE)。第三方组件各自的许可见 [第三方声明](../compliance/THIRD-PARTY-NOTICES.md)。
 
 ---
 

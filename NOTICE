@@ -29,13 +29,14 @@ AudioLink 是基于以下开源项目的**功能与设计参考**重新实现的
 --------------------------------------------------------------------------
 
 本项目使用若干第三方开源软件（Rust crates、npm 包、AndroidX 等）。
-各依赖的许可证随构建产物一同提供，详见仓库中的依赖清单与 CI 生成的
-THIRD-PARTY-LICENSES 文件。
+各依赖按各自的许可证分发，详见 docs/compliance/THIRD-PARTY-NOTICES.md。
 
 --------------------------------------------------------------------------
 许可
 --------------------------------------------------------------------------
 
-本项目以 Apache License, Version 2.0 授权发布，全文见 LICENSE 文件。
+AudioLink 自有代码与文档采用 MIT + No Capture License (MITNC-1.1)。
+SPDX-License-Identifier: LicenseRef-MITNC-1.1
+完整条款见 LICENSE 文件。已发布版本的许可见各版本标签中的 LICENSE。
 "AudioShare"、"AudioPipe"、"picapico"、"Phicomm" 等名称与商标归各自
 权利人所有，本项目不使用上述名称或商标。

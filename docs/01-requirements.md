@@ -230,6 +230,7 @@
 | Android 内录为发送源（R4） | FR-06 |
 | 严格同步 ±10 ms（R4） | FR-20/21/22 |
 | 开源 Apache-2.0 + 保留上游归属（R4） | `NOTICE`、`LICENSE` |
+| 2026-12-30 补充，预览版 v1.1.0-alpha.1 发布后主线改用 MITNC-1.1 | [LICENSE](../LICENSE)、[NOTICE](../NOTICE) |
 | 先打穿单链路（R4） | `05-roadmap.md` M1 |
 | 内录仅 API 29+（R5） | FR-06 |
 | Windows 也能接收（R5） | FR-08 |

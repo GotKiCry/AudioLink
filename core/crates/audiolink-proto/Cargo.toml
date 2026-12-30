@@ -4,7 +4,7 @@
 name = "audiolink-proto"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 # 开启 types 的可选 serde feature：控制帧载荷（§4）与遥测结构（§10）走 postcard

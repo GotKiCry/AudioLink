@@ -4,7 +4,7 @@
 name = "audiolink-types"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 # 默认零依赖；`serde` 仅用于控制帧载荷（§4）与遥测结构（§10）的 postcard 编解码，

@@ -6,15 +6,26 @@
 
 | 来源 | 包数 | allowed | notice | denied |
 |---|---|---|---|---|
-| Rust（cargo metadata） | 839 | 820 | 19 | 0 |
+| Rust（cargo metadata） | 839 | 809 | 30 | 0 |
 | 前端（pnpm licenses） | 154 | 151 | 3 | 0 |
 
 **Rust：无 `denied` 依赖。**
 
-### Rust · notice（19 个，需要人看一眼）
+### Rust · notice（30 个，需要人看一眼）
 
 | 包 | 版本 | 许可 |
 |---|---|---|
+| audiolink-audio | 1.1.0-alpha.1 | ..\..\..\LICENSE |
+| audiolink-desktop | 1.1.0-alpha.1 | ..\..\LICENSE |
+| audiolink-discovery | 1.1.0-alpha.1 | ..\..\..\LICENSE |
+| audiolink-engine | 1.1.0-alpha.1 | ..\..\..\LICENSE |
+| audiolink-ffi | 1.1.0-alpha.1 | ..\..\..\LICENSE |
+| audiolink-identity | 1.1.0-alpha.1 | ..\..\..\LICENSE |
+| audiolink-net | 1.1.0-alpha.1 | ..\..\..\LICENSE |
+| audiolink-nsh-bridge | 0.1.0 | ../../../LICENSE |
+| audiolink-proto | 1.1.0-alpha.1 | ..\..\..\LICENSE |
+| audiolink-tools | 1.1.0-alpha.1 | ..\..\..\LICENSE |
+| audiolink-types | 1.1.0-alpha.1 | ..\..\..\LICENSE |
 | cssparser | 0.36.0 | MPL-2.0 |
 | cssparser-macros | 0.6.1 | MPL-2.0 |
 | dtoa-short | 0.3.5 | MPL-2.0 |

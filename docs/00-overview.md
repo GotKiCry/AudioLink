@@ -52,7 +52,7 @@ Rust 内核（core/crates/*）
 | Android | Kotlin + Compose（完全重写），minSdk **26** | 用户 R3/R7 |
 | 同步 | 四时间戳时钟同步（200 样本中位数）+ 预约播放 | 用户 R4 |
 | 连接 | 连上即用（本轮移除 PIN 配对与信任白名单，见 `docs/72-remove-pairing.md`） | 用户 R3 |
-| 许可 | Apache-2.0，保留上游归属（NOTICE） | 用户 R4 |
+| 许可 | MITNC-1.1，保留上游归属（[NOTICE](../NOTICE)） | [LICENSE](../LICENSE) · 2026-12-30 |
 | 起点 | 先打穿单链路（PC → 单手机） | 用户 R4 |
 | 版本红线 | `compileSdk 37` / **`targetSdk` 必须停在 36** / JDK 17 | ADR-009 |
 | 蓝牙 | 物理限制（100–300 ms），UI 提示，不作为达标场景 | 用户 R7 |

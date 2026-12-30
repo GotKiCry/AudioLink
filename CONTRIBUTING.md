@@ -119,7 +119,7 @@ gh project item-list 2 --owner GotKiCry --limit 300 --format json   # 数一遍�
 
 ## 8. 许可
 
-本项目以 Apache-2.0 发布（[`LICENSE`](LICENSE) / [`NOTICE`](NOTICE)）。
+AudioLink 自有代码与文档采用 MIT + No Capture License（MITNC-1.1）。提交贡献前请阅读 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
 新增依赖前先看许可；发布前跑一次：
 
 ```powershell

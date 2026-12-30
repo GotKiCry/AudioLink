@@ -48,7 +48,7 @@ Windows 10 1809+ / 11，托盘常驻、开机自启、关窗不退；Android 8.0
 
 ## Brand Commitments
 
-名称 **AudioLink**，Apache-2.0，NOTICE 保留上游归属（合规红线，不可移除）。
+名称 **AudioLink**，采用 MIT + No Capture License（MITNC-1.1），NOTICE 保留上游归属。
 无既有品牌资产需继承：除 launcher 图标外没有 logo、字体、配色或视觉规范文件。
 用户已明确授权**替换整个视觉世界**（含主色与中性色），仅要求跨端一致与产品真相不变。
 

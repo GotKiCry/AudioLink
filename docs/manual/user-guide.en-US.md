@@ -165,10 +165,9 @@ the first three numbers of both addresses.
 
 ## 12. Licence and third-party notices
 
-AudioLink is released under **Apache-2.0** (see `LICENSE` and `NOTICE` in the repository). It bundles many
-open-source components; the full list and licence texts ship with the installer: in the app, open
-**About / third-party notices** and click Show. In the portable build the file sits next to the executable;
-on Android it is the "Open source licences" page.
+The main branch uses the [MIT + No Capture License (MITNC-1.1)](../../LICENSE). The [v1.1.0-alpha.1 preview](https://github.com/GotKiCry/AudioLink/blob/v1.1.0-alpha.1/LICENSE) uses Apache-2.0. For other releases, see the `LICENSE` file at the corresponding tag.
+
+See [NOTICE](../../NOTICE) for attribution and [third-party notices](../compliance/THIRD-PARTY-NOTICES.md) for each dependency’s licence.
 
 ---
 

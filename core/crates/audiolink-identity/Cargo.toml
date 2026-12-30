@@ -5,7 +5,7 @@
 name = "audiolink-identity"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 audiolink-types = { workspace = true }

@@ -18,7 +18,10 @@
 | 上游最后 tag `v1.7.9`，2024-05 停更；`windows/` 自 2024-03-28 起零演进 | 上游不会替我们修任何东西 |
 | 上游 `origin` = `GotKiCry/AudioPipe` → GitHub API 404（私有或已删） | 不作为依赖来源 |
 
-**合规动作（AudioLink 仓库必须带）**：
+> **2026-12-30 许可更新**  自 v1.1.0-alpha.1 发布后，主线采用 [MITNC-1.1](../LICENSE)。下列清单记录迁移时的许可安排。[NOTICE](../NOTICE) 保留 AudioShare 的归属和 Apache-2.0 许可说明。
+
+**迁移时的合规动作**
+
 1. `LICENSE` = Apache-2.0 全文；
 2. `NOTICE` = 声明"本项目基于 HeHang0/AudioShare 的功能与协议设计重新实现，原项目版权归原作者，许可证 Apache-2.0"，并列出被参考的设计点；
 3. `README` 顶部一句话标注来源与差异；
